@@ -1,0 +1,11 @@
+#!/usr/bin/env node
+// [sahip 27.11] Eklenti etkinken Claude Code bu dizini Bash'in PATH'ine ekler: `testingops diff`, `testingops upload-build` …
+// Asıl kod ../lib/testingops.mjs'te (ES modülü, sınamalar onu içe aktarır).
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
+import(pathToFileURL(path.join(__dirname, "..", "lib", "testingops.mjs")).href)
+  .then((m) => m.main())
+  .then((code) => { process.exitCode = code; }, (err) => {
+    process.stderr.write(`testingops: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exitCode = 1;
+  });

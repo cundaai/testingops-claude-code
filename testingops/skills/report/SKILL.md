@@ -1,0 +1,21 @@
+---
+name: report
+description: Summarise a finished TestingOps run — what was tested, what passed, what failed and why — and file a defect for a real failure on request. Use when a run finishes, or the user asks for the result or report of a run.
+allowed-tools: Bash(testingops *), mcp__plugin_testingops_testingops__testGetExecution, mcp__plugin_testingops_testingops__testGetExecutionResults, mcp__plugin_testingops_testingops__testGetExecutionArtifacts
+---
+
+# Report a run
+
+1. `testGetExecution` for the run (from the conversation, or `testingops runs last`).
+2. **What was tested** — one line from `tested`: commit (`headSha`/`commitSha`, short), uncommitted change yes/no
+   and its diff hash (short), app version and sha256 (short) for each package, the device or browser (the `device` of
+   the results; `tested` has none), and the case versions (`caseVersion` on each result). If `tested.appBuilds` is
+   empty for a mobile run, or the build has no commit, say plainly that the tested code is not proven.
+   `tested` names what the run was given, not what ran: when no case actually ran (every result is an error or
+   setup error, or `errorCode: all_cases_not_run`), say "nothing was tested" and name the build only as the one that
+   was sent.
+3. **Results** — passed / failed / other counts; for each failure: the case, the failing step, expected vs actual,
+   and the screenshot from `testGetExecutionArtifacts` (show it or give its link).
+4. Separate a broken run from a broken product: a missing device, data, account or environment error is a blocked
+   run, not a defect. Say which it is before suggesting anything.
+5. **Defect, only when the user asks** ("file a bug", "open a Jira issue"): follow the `defect` skill.

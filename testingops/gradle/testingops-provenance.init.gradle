@@ -1,0 +1,79 @@
+// TestingOps build provenance (Gradle init script, Android Gradle Plugin 8+).
+//
+// Puts the stamp that `testingops stamp` wrote (.testingops/build-provenance.json: base commit, head commit, uncommitted change and
+// the sha256 of the diff) into every Android application variant as assets/testingops/build-provenance.json. TestingOps reads
+// it when the package is uploaded and refuses the package when it disagrees with what the upload declares.
+//
+// Nothing in the app repository changes: the init script is passed on the command line, for example
+//   ./gradlew --init-script "$CLAUDE_PLUGIN_ROOT/gradle/testingops-provenance.init.gradle" assembleStagingDebug
+//
+// Stamp location: -PtestingopsStamp=<path>, else the TESTINGOPS_STAMP environment variable, else the nearest
+// .testingops/build-provenance.json in the build's root directory or one of its parents (the git root of a repository whose
+// Android project lives in a subfolder). When the init script is used and no stamp is found, the build fails: a package built
+// this way without its proof would be reported as proven.
+//
+// The stamp is copied by a task whose input is the stamp file, wired with addGeneratedSourceDirectory. A copy made while Gradle
+// configures the build is not enough: with the configuration cache and an up-to-date asset merge, a restamped build kept the OLD
+// stamp in the package (found 27.11 on AGP 8.13 / Gradle 8.13). As a task input, a new stamp reruns the copy and the merge.
+
+import org.gradle.api.DefaultTask
+import org.gradle.api.GradleException
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
+
+abstract class TestingOpsStampAssets extends DefaultTask {
+    @InputFile
+    @PathSensitive(PathSensitivity.NONE)
+    abstract RegularFileProperty getStamp()
+
+    @OutputDirectory
+    abstract DirectoryProperty getOutputDir()
+
+    @TaskAction
+    void copyStamp() {
+        File source = stamp.get().asFile
+        String text = source.getText('UTF-8')
+        if (!text.contains('"testingops.build-provenance/1"')) {
+            throw new GradleException("TestingOps: ${source} is not a build stamp written by `testingops stamp`.")
+        }
+        File target = new File(outputDir.get().asFile, 'testingops/build-provenance.json')
+        target.parentFile.mkdirs()
+        target.setText(text, 'UTF-8')
+    }
+}
+
+def testingopsFindStamp = { Project project ->
+    def explicit = project.findProperty('testingopsStamp') ?: System.getenv('TESTINGOPS_STAMP')
+    if (explicit) {
+        def f = new File(explicit.toString())
+        if (!f.isFile()) throw new GradleException("TestingOps: build stamp not found at ${f}. Run `testingops stamp` first.")
+        return f
+    }
+    File dir = project.rootDir
+    while (dir != null) {
+        def candidate = new File(dir, '.testingops/build-provenance.json')
+        if (candidate.isFile()) return candidate
+        dir = dir.parentFile
+    }
+    throw new GradleException("TestingOps: no build stamp (.testingops/build-provenance.json) above ${project.rootDir}. Run `testingops stamp` before building.")
+}
+
+gradle.allprojects { Project project ->
+    project.plugins.withId('com.android.application') {
+        File stampFile = testingopsFindStamp(project)
+        def copyTask = project.tasks.register('testingopsStampAssets', TestingOpsStampAssets) { TestingOpsStampAssets t ->
+            t.stamp.set(stampFile)
+            t.outputDir.set(project.layout.buildDirectory.dir('generated/testingops/assets'))
+        }
+        def components = project.extensions.getByName('androidComponents')
+        components.onVariants(components.selector().all(), { variant ->
+            variant.sources.assets.addGeneratedSourceDirectory(copyTask, { TestingOpsStampAssets t -> t.outputDir })
+        } as Action)
+        project.logger.lifecycle("TestingOps: build stamp ${stampFile} goes into the package as assets/testingops/build-provenance.json")
+    }
+}

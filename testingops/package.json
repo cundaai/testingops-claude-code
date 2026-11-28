@@ -1,0 +1,8 @@
+{
+  "name": "testingops-claude-plugin",
+  "private": true,
+  "version": "0.1.0",
+  "description": "TestingOps plugin for Claude Code. bin/testingops is CommonJS so it runs the same under any parent package.json; lib/ is ES modules (.mjs).",
+  "type": "commonjs",
+  "engines": { "node": ">=18.17" }
+}

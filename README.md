@@ -1,0 +1,72 @@
+# TestingOps for Claude Code
+
+A Claude Code plugin marketplace (`cunda`) with one plugin, `testingops`. From a developer's working tree, before
+committing, it records the change, finds the TestingOps tests the change reaches, uploads the build made on that
+machine with its source code recorded, runs the selected tests and reports exactly what was tested.
+
+## Install
+
+```bash
+claude plugin marketplace add cundaai/testingops-claude-code
+claude plugin install testingops@cunda
+```
+
+Then, in a Claude Code session inside the app repository: `/testingops:install`. It asks you to sign in through
+`/mcp` (OAuth, your own TestingOps account; no API key is copied anywhere) and binds the repository to a project.
+
+Self-hosted TestingOps: set `TESTINGOPS_URL` (for example `https://testingops.example.com`) in the shell that starts
+Claude Code (`TESTINGOPS_URL=https://testingops.example.com claude`). The `env` block of Claude Code's settings files does
+not reach the plugin's MCP address (checked with Claude Code 2.1.261), so the Claude desktop app always connects to
+`https://testingops.ai`.
+
+Each skill pre-approves only what it needs to read, record the change and analyse it, plus the one-time upload ticket.
+Claude Code still asks before anything that changes shared state: updating or creating a case, starting a run, filing a
+defect, sending it to the tracker. That prompt is the confirmation. Suggested rules for your own settings, so routine
+reads do not prompt in other conversations:
+
+- `mcp__plugin_testingops_testingops__testGet*`
+- `Bash(testingops *)`
+
+## What is in it
+
+| Part | Path | What it does |
+| --- | --- | --- |
+| Marketplace | `.claude-plugin/marketplace.json` | Lists the plugin |
+| Manifest | `testingops/.claude-plugin/plugin.json` | Name, version, description |
+| MCP server | `testingops/.mcp.json` | Remote TestingOps MCP (`/api/mcp/v1`, streamable HTTP, OAuth) |
+| Local helper | `testingops/bin/testingops` → `testingops/lib/testingops.mjs` | `diff`, `stamp`, `find-build`, `upload-build`, `request-key`, `runs`, `config`; on the Bash PATH while the plugin is enabled |
+| Build proof | `testingops/gradle/testingops-provenance.init.gradle` | Gradle init script (AGP 8+): puts the stamp into the package as `assets/testingops/build-provenance.json`; nothing in the app repository changes |
+| Skills | `testingops/skills/{install,impact,review,build,run,watch,report,defect}` | The flow, invoked as `/testingops:<name>` or picked by Claude |
+
+The local helper holds no key. Everything that talks to TestingOps goes through the MCP connection with the
+developer's own sign-in; the helper only does what MCP cannot: read git, find the built package, upload it with a
+one-time ticket (`testRequestBuildUpload`, 15 minutes, single use) and remember run ids in `.testingops/runs.json`.
+`.testingops/` is added to `.git/info/exclude`, never to the shared `.gitignore`. Untracked files that build tools write
+into the repository (`.kotlin/`, `.gradle/`, `.cxx/`, `.externalNativeBuild/`, `.idea/`, `DerivedData/`, `xcuserdata/`) are
+not part of the change or its hash; `testingops diff` lists them under `toolOutputIgnored`.
+
+## The flow
+
+1. `testingops diff` → `testCreateChangeSet` → `testAnalyseImpact { changeSetId }`: tests to run (with evidence),
+   cases to update, cases to add, and the paths whose impact is unknown.
+2. Review: `testGetCase` gives the case and its `version`; `testUpdateCase { baseVersion }` writes only if nobody changed
+   the case since (otherwise `stale_base`, nothing saved). New cases with `testCreateCase`, each after the user approves.
+3. `testingops stamp`, build with `--init-script …/testingops-provenance.init.gradle`, `testingops find-build`,
+   `testRequestBuildUpload`, `testingops upload-build` (refused if the tree changed after the stamp). TestingOps compares
+   the stamp inside the package with the declaration: different code → 422 `build_provenance_mismatch`, nothing saved;
+   same → `provenanceSource: verified`. Then `testExecuteTests { changeSetId, options.appBuildId, requestKey }`.
+4. `testGetExecution` while it runs; `testGetRunFrame` for the current screen.
+5. The run detail's `tested` names the commit, the diff hash, the package version and sha256 and whether that was
+   verified; each result carries `caseVersion` and `caseVersionId` (the exact steps that ran).
+6. A failure becomes a defect with its evidence (`testReportDefect`) and, when asked, one tracker issue with the same
+   evidence and attachments (`testSendDefectToTracker`; sending again comments on the same issue).
+
+## Development
+
+- Validate: `claude plugin validate .` and `claude plugin validate testingops`.
+- The local helper needs Node.js 18.17 or newer and git; it has no dependencies.
+- Not supported by claude.ai or Cowork plugins (the plugin ships a `bin/` directory).
+
+## License
+
+MIT, see [LICENSE](LICENSE).

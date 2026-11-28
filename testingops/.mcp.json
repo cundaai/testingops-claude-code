@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "testingops": {
+      "type": "http",
+      "url": "${TESTINGOPS_URL:-https://testingops.ai}/api/mcp/v1"
+    }
+  }
+}

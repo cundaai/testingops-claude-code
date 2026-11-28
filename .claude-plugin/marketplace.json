@@ -1,0 +1,12 @@
+{
+  "name": "cunda",
+  "owner": { "name": "Cunda" },
+  "metadata": { "description": "Cunda.ai plugins for Claude Code" },
+  "plugins": [
+    {
+      "name": "testingops",
+      "source": "./testingops",
+      "description": "Find the tests a code change reaches, run them on TestingOps from Claude Code, watch the run and read the report."
+    }
+  ]
+}

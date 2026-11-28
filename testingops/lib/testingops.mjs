@@ -1,0 +1,504 @@
+// [sahip 27.11] TestingOps yerel yardımcısı (Claude Code eklentisinin parçası; SDLC tasarımı, ilk sprint).
+//
+// Anahtar tutmaz. TestingOps'a konuşan her şey (değişiklik kaydı, etki analizi, koşum, durum) Claude'un MCP bağlantısından,
+// kişinin kendi oturumuyla gider. Bu araç yalnız MCP'nin yapamadığını yapar:
+//   diff          çalışma ağacından değişikliği çıkarır (taban, uç, dirty, diff sha256, yollar, iş anahtarları) → JSON
+//   find-build    derlenmiş en yeni APK/AAB/IPA'yı bulur
+//   upload-build  paketi MCP'nin verdiği tek kullanımlık biletle yükler
+//   runs          koşum kimliklerini `.testingops/runs.json`'da tutar (terminal kapanınca sonuç kaybolmasın)
+//
+// Bağımlılık yok: Node 18+ ve git yeter.
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, appendFileSync } from "node:fs";
+import { basename, join, relative, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+// [sahip 28.11] Sürüm tek yerden, eklenti bildiriminden: elle yazılan sabit 0.2.0'da kaldı ve damgaya yanlış araç sürümü girdi.
+export const VERSION = (() => {
+  try {
+    return String(JSON.parse(readFileSync(new URL("../.claude-plugin/plugin.json", import.meta.url), "utf8")).version || "unknown");
+  } catch { return "unknown"; }
+})();
+const ISSUE_KEY_RE = /\b(?:[A-Z][A-Z0-9_]{1,9}-\d+|AB#\d+)\b/g;
+
+function git(cwd, args, { allowFail = false } = {}) {
+  try {
+    return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 256 * 1024 * 1024 }).trim();
+  } catch (err) {
+    if (allowFail) return null;
+    const stderr = err && typeof err === "object" && "stderr" in err ? String(err.stderr).trim() : String(err);
+    throw new Error(`git ${args.join(" ")} failed: ${stderr}`);
+  }
+}
+
+function gitBuffer(cwd, args) {
+  return execFileSync("git", args, { cwd, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 512 * 1024 * 1024 });
+}
+
+export function repoRoot(cwd = process.cwd()) {
+  const root = git(cwd, ["rev-parse", "--show-toplevel"], { allowFail: true });
+  if (!root) throw new Error("Not inside a git repository");
+  return root;
+}
+
+/** [sahip 27.11, SDLC madde 11] Sığ klon mu (`git rev-parse --is-shallow-repository`). Eski git bu bayrağı bilmez: false sayılır. */
+export function isShallowRepo(root) {
+  return git(root, ["rev-parse", "--is-shallow-repository"], { allowFail: true }) === "true";
+}
+
+/**
+ * Karşılaştırmanın tabanı: verilen ref, yoksa uzak varsayılan dal, yoksa main/master; merge-base'i alınır.
+ * [sahip 27.11, SDLC madde 11] Ref var ama merge-base yerel geçmişte yoksa (sığ klon ya da ilgisiz geçmiş) taban HEAD olur ve
+ * `mergeBaseMissing` o ref'i söyler: çağıran değişikliği "history incomplete" işaretler. Eskiden açık ref'te "Base ref not found"
+ * deniyordu (ref vardı, yanlış söyleniyordu), otomatik seçimde ise HEAD'e sessizce düşülüyordu.
+ */
+export function resolveBase(root, explicit) {
+  const candidates = explicit ? [explicit] : [];
+  if (!explicit) {
+    const originHead = git(root, ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], { allowFail: true });
+    if (originHead) candidates.push(originHead);
+    candidates.push("origin/main", "origin/master", "main", "master");
+  }
+  let mergeBaseMissing = null;
+  for (const ref of candidates) {
+    if (!git(root, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { allowFail: true })) continue;
+    const mb = git(root, ["merge-base", "HEAD", ref], { allowFail: true });
+    if (mb) return { ref, sha: mb, mergeBaseMissing: null };
+    mergeBaseMissing ??= ref;
+  }
+  if (explicit && !mergeBaseMissing) throw new Error(`Base ref not found: ${explicit}`);
+  // Tek dallı depo: taban HEAD'in kendisi (yalnız kayıtlı olmayan değişiklik görünür).
+  return { ref: "HEAD", sha: git(root, ["rev-parse", "HEAD"]), mergeBaseMissing };
+}
+
+/** Saf: sığ klon / eksik merge-base uyarısı ve "history incomplete" kararı (computeDiff ve testleri aynı kuralı okur). */
+export function historyState({ shallow, base, explicit }) {
+  const warnings = [];
+  let historyIncomplete = false;
+  if (base.mergeBaseMissing) {
+    historyIncomplete = true;
+    warnings.push(shallow
+      ? `Shallow clone: the merge-base of HEAD and ${base.mergeBaseMissing} is not in the local history, so only the working-tree change is reported (history incomplete). Run "git fetch --deepen=200" (repeat, or "git fetch --unshallow") and run "testingops diff" again.`
+      : `HEAD and ${base.mergeBaseMissing} have no common commit, so only the working-tree change is reported (history incomplete). Pass the right base with --base <ref>.`);
+  } else if (shallow && base.ref === "HEAD" && !explicit) {
+    historyIncomplete = true;
+    warnings.push(`Shallow clone without a base branch (origin/HEAD, origin/main, main…): only the working-tree change is reported (history incomplete). Run "git fetch --deepen=200 origin <base-branch>" and run "testingops diff" again.`);
+  }
+  return { historyIncomplete, warnings };
+}
+
+/** Uzak adres kimlik bilgisi taşımaz: kullanıcı adı ve parola düşer. */
+export function safeRemote(url) {
+  if (!url) return null;
+  try {
+    const u = new URL(url);
+    u.username = "";
+    u.password = "";
+    return u.toString().replace(/\/$/, "");
+  } catch {
+    // scp biçimi (git@host:org/repo.git) kimlik bilgisi taşımaz, olduğu gibi kalır.
+    return url.replace(/^[^@/]+@(?=[^:]+:)/, "git@");
+  }
+}
+
+export function extractIssueKeys(...texts) {
+  const keys = [];
+  for (const t of texts) {
+    for (const m of String(t ?? "").matchAll(ISSUE_KEY_RE)) if (!keys.includes(m[0])) keys.push(m[0]);
+  }
+  return keys;
+}
+
+/**
+ * [sahip 28.11] Derleme araçlarının depo içine yazdığı klasörler. İzlenmeyen (ve yok sayılmayan) dosyaları değişikliğe ve özete girmez:
+ * Kotlin 2.x her derlemede (daemon hıçkırığında `.kotlin/errors/*.log`) kök dizine yazıyor ve depo `.kotlin/`'i yok saymıyorsa
+ * `testingops upload-build` "ağaç damgadan beri değişti" diye her seferinde reddediyordu (eklentinin ilk gerçek denemesi). İzlenen
+ * dosyalar bu kuraldan etkilenmez; kaynak kodu bu klasörlerde durmaz.
+ */
+export const TOOL_OUTPUT_DIRS = new Set([".kotlin", ".gradle", ".cxx", ".externalNativeBuild", ".idea", "DerivedData", "xcuserdata"]);
+export const isToolOutput = (path) => String(path).split("/").slice(0, -1).some((segment) => TOOL_OUTPUT_DIRS.has(segment));
+
+/**
+ * Değişiklik: tabandan çalışma ağacına izlenen dosyaların diff'i ve izlenmeyen (ama yok sayılmayan) yeni dosyalar. diffSha256 ikisini
+ * birden kapsar: aynı commit'te iki farklı yerel değişiklik farklı özet verir, aynı değişiklik aynı özeti.
+ */
+export function computeDiff(cwd = process.cwd(), opts = {}) {
+  const root = repoRoot(cwd);
+  const shallow = isShallowRepo(root);
+  const base = resolveBase(root, opts.base);
+  const { historyIncomplete, warnings } = historyState({ shallow, base, explicit: opts.base });
+  const headSha = git(root, ["rev-parse", "HEAD"]);
+  const branch = git(root, ["rev-parse", "--abbrev-ref", "HEAD"], { allowFail: true });
+  // -z: satır kırpılmaz ve yol tırnaklanmaz ("XY yol\0", yeniden adlandırmada ardından eski yol).
+  const statusRaw = gitBuffer(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]).toString("utf8");
+  const uncommittedPaths = [];
+  const parts = statusRaw.split("\0");
+  for (let i = 0; i < parts.length; i++) {
+    const entry = parts[i];
+    if (entry.length < 4) continue;
+    const path = entry.slice(3);
+    if (entry.startsWith("??") && isToolOutput(path)) continue;  // [sahip 28.11] derleme aracının çıktısı
+    if (!path.startsWith(".testingops/") && !uncommittedPaths.includes(path)) uncommittedPaths.push(path);
+    if (entry[0] === "R" || entry[0] === "C") i++;  // eski yol
+  }
+  uncommittedPaths.sort();
+  const dirty = uncommittedPaths.length > 0;
+
+  const tracked = git(root, ["diff", "--name-only", "-z", base.sha]).split("\0").filter(Boolean);
+  const untrackedAll = git(root, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0").filter(Boolean)
+    .filter((p) => !p.startsWith(".testingops/"));
+  const toolOutput = untrackedAll.filter(isToolOutput).sort();
+  const untracked = untrackedAll.filter((p) => !isToolOutput(p));
+  const changedPaths = [...new Set([...tracked, ...untracked])].sort();
+
+  let diffSha256 = null;
+  if (changedPaths.length > 0) {
+    const h = createHash("sha256");
+    h.update(gitBuffer(root, ["diff", "--binary", "--no-color", "--no-ext-diff", base.sha]));
+    for (const p of [...untracked].sort()) {
+      h.update(`\0untracked\0${p}\0`);
+      h.update(readFileSync(join(root, p)));
+    }
+    diffSha256 = h.digest("hex");
+  }
+
+  const messages = base.sha === headSha ? "" : git(root, ["log", "--format=%s%n%b", `${base.sha}..HEAD`], { allowFail: true }) ?? "";
+  return {
+    repository: safeRemote(git(root, ["remote", "get-url", "origin"], { allowFail: true })),
+    branch: branch && branch !== "HEAD" ? branch : null,
+    baseRef: base.ref,
+    baseSha: base.sha,
+    headSha,
+    dirty,
+    // Commit'lenmiş değişiklik de diff'e girer; dirty false iken özet yine taban..HEAD'i ayırt eder.
+    diffSha256,
+    changedPaths,
+    issueKeys: extractIssueKeys(branch, messages),
+    uncommittedPaths,
+    // [sahip 27.11, SDLC madde 11] Sığ klon ve eksik merge-base: testCreateChangeSet'e `historyIncomplete` olduğu gibi gider, sunucu
+    // güveni düşürür. Uyarılar insan içindir (stderr'e de yazılır).
+    shallow,
+    historyIncomplete,
+    warnings,
+    // [sahip 28.11] Değişikliğe girmeyen derleme aracı çıktısı (görünsün diye; en çok 20). Kalıcı çözüm depoda yok saymaktır.
+    ...(toolOutput.length > 0 ? { toolOutputIgnored: toolOutput.slice(0, 20), toolOutputIgnoredCount: toolOutput.length } : {}),
+  };
+}
+
+const BUILD_EXT = [".apk", ".aab", ".apks", ".ipa"];
+
+/** Derlenmiş en yeni paket. Android'de build/outputs altı, iOS'ta .ipa; node_modules ve .git taranmaz. */
+export function findBuilds(dir = process.cwd(), { maxDepth = 8 } = {}) {
+  const found = [];
+  const walk = (d, depth) => {
+    if (depth > maxDepth) return;
+    let entries;
+    try { entries = readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (e.name === "node_modules" || e.name === ".git" || e.name === ".gradle") continue;
+      const p = join(d, e.name);
+      if (e.isDirectory()) walk(p, depth + 1);
+      else if (BUILD_EXT.some((x) => e.name.endsWith(x))) found.push({ path: p, mtimeMs: statSync(p).mtimeMs, bytes: statSync(p).size });
+    }
+  };
+  walk(resolve(dir), 0);
+  return found.sort((a, b) => b.mtimeMs - a.mtimeMs);
+}
+
+/**
+ * [sahip 28.11] Koşumun tekrar anahtarı tek yerden: `cs-<changeSetId>-<sha256(sıralı case kimlikleri virgülle[, "|build:" + build])[0..12]>`.
+ * Skill bunu metinden hesaplatıyordu; ayraç ve kodlama yazmadığı için iki oturum aynı seçime farklı anahtar üretebilirdi. Build kimliği
+ * anahtara girer: ikinci denemede yeni APK'yla gelen istek eski build'in bitmiş koşumunu "o koşum" diye aldı.
+ */
+export function runRequestKey(changeSetId, caseIds, buildId = null) {
+  if (!changeSetId) throw new Error("request-key needs the change set id");
+  const ids = [...new Set((caseIds ?? []).map((id) => String(id).trim()).filter(Boolean))].sort();
+  if (ids.length === 0) throw new Error("request-key needs at least one case id");
+  const material = buildId ? `${ids.join(",")}|build:${buildId}` : ids.join(",");
+  return `cs-${changeSetId}-${createHash("sha256").update(material, "utf8").digest("hex").slice(0, 12)}`;
+}
+
+export function sha256File(path) {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+/** Biletle yükleme. Belirteç komut satırında değil ortam değişkeninde ya da stdin'de gelir (süreç listesinde görünmesin). */
+export async function uploadBuild({ url, token, file, fetchImpl = globalThis.fetch }) {
+  if (!url) throw new Error("--url is required (uploadUrl from testRequestBuildUpload)");
+  if (!token || !token.startsWith("tobt_")) throw new Error("upload token missing: set TESTINGOPS_UPLOAD_TOKEN or pipe it on stdin with --token-stdin");
+  if (!file || !existsSync(file)) throw new Error(`package file not found: ${file}`);
+  const sha256 = sha256File(file);
+  const form = new FormData();
+  form.append("file", new Blob([readFileSync(file)]), basename(file));
+  const res = await fetchImpl(url, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form });
+  const text = await res.text();
+  let body;
+  try { body = JSON.parse(text); } catch { body = { raw: text.slice(0, 500) }; }
+  if (!res.ok) {
+    const err = new Error(`upload failed (${res.status}): ${body?.error ?? text.slice(0, 200)}`);
+    err.status = res.status;
+    err.body = body;
+    throw err;
+  }
+  const serverSha = body?.build?.sha256;
+  if (serverSha && serverSha !== sha256) throw new Error(`server stored sha256 ${serverSha} but the local file is ${sha256}`);
+  return { sha256, bytes: statSync(file).size, ...body };
+}
+
+// ───────────── build damgası (.testingops/build-provenance.json) ─────────────
+//
+// [sahip 27.11, F1] Derlemeden ÖNCE yazılır; Gradle başlatma betiği (gradle/testingops-provenance.init.gradle) onu pakete
+// assets/testingops/build-provenance.json olarak koyar. TestingOps yüklemede gömülü damgayı beyanla karşılaştırır. Özet tek yerden,
+// computeDiff'ten gelir: Gradle tarafında ikinci bir hesap yok. Yüklemeden önce ağaç yeniden hesaplanır; damgadan beri değiştiyse
+// paket o kodu taşımıyordur ve yükleme yapılmaz.
+
+export const STAMP_SCHEMA = "testingops.build-provenance/1";
+
+export function stampFile(root) {
+  return join(root, ".testingops", "build-provenance.json");
+}
+
+/** Çalışma ağacının damgası: commit, kayıtlı olmayan değişiklik ve diff özeti. */
+export function writeStamp(cwd = process.cwd(), opts = {}) {
+  const diff = computeDiff(cwd, opts);
+  const root = repoRoot(cwd);
+  const stamp = {
+    schema: STAMP_SCHEMA,
+    baseSha: diff.baseSha,
+    headSha: diff.headSha,
+    dirty: diff.dirty,
+    diffSha256: diff.diffSha256,
+    stampedAt: new Date().toISOString(),
+    tool: `testingops-cli/${VERSION}`,
+  };
+  mkdirSync(join(root, ".testingops"), { recursive: true });
+  ensureExcluded(root);
+  writeFileSync(stampFile(root), `${JSON.stringify(stamp, null, 2)}\n`);
+  // [sahip 28.11] Yollar ayrı dosyada: damga pakete gömülür, değişen dosyaların adları pakete girmesin. Ret mesajı bunu okur.
+  writeFileSync(stampPathsFile(root), `${JSON.stringify({ diffSha256: diff.diffSha256, changedPaths: diff.changedPaths }, null, 2)}\n`);
+  return { path: stampFile(root), ...stamp };
+}
+
+export function stampPathsFile(root) {
+  return join(root, ".testingops", "stamp-paths.json");
+}
+
+function readStampPaths(root, stamp) {
+  try {
+    const raw = JSON.parse(readFileSync(stampPathsFile(root), "utf8"));
+    return raw?.diffSha256 === stamp.diffSha256 && Array.isArray(raw.changedPaths) ? raw.changedPaths : null;
+  } catch { return null; }
+}
+
+export function readStamp(root) {
+  const f = stampFile(root);
+  if (!existsSync(f)) return null;
+  const stamp = JSON.parse(readFileSync(f, "utf8"));
+  if (stamp?.schema !== STAMP_SCHEMA) throw new Error(`${f} is not a build stamp written by testingops stamp`);
+  return stamp;
+}
+
+/**
+ * Ağaç damgadan beri aynı mı? Aynı tabana göre yeniden hesaplanır. Farklıysa paket damganın kodunu taşımıyor olabilir: derleme
+ * damgadan sonra değişen dosyaları içerir ya da içermez, ikisi de ayırt edilemez.
+ */
+export function checkStampCurrent(cwd = process.cwd()) {
+  const root = repoRoot(cwd);
+  const stamp = readStamp(root);
+  if (!stamp) return { stamp: null, current: null, same: null };
+  const now = computeDiff(cwd, { base: stamp.baseSha });
+  const changed = ["headSha", "dirty", "diffSha256"].filter((k) => (now[k] ?? null) !== (stamp[k] ?? null));
+  // [sahip 28.11] Hangi yollar: damgadan sonra eklenen ya da çıkan yollar; küme aynıysa içerik değişmiştir (yollar damgada yoksa bilinmez).
+  let pathsChanged = null;
+  const stampedPaths = readStampPaths(root, stamp);
+  if (stampedPaths) {
+    const before = new Set(stampedPaths);
+    const after = new Set(now.changedPaths);
+    pathsChanged = {
+      added: now.changedPaths.filter((p) => !before.has(p)),
+      removed: stampedPaths.filter((p) => !after.has(p)),
+    };
+  }
+  return { stamp, current: { headSha: now.headSha, dirty: now.dirty, diffSha256: now.diffSha256 }, same: changed.length === 0, changed, pathsChanged };
+}
+
+// ───────────── koşum durumu (.testingops/runs.json) ─────────────
+
+function stateFile(root) {
+  return join(root, ".testingops", "runs.json");
+}
+
+/** `.testingops/` yalnız yerel kalır: depoya girmesin diye .git/info/exclude'a bir kez eklenir (paylaşılan .gitignore'a dokunmaz). */
+function ensureExcluded(root) {
+  const gitDir = git(root, ["rev-parse", "--git-common-dir"], { allowFail: true });
+  if (!gitDir) return;
+  const exclude = join(resolve(root, gitDir), "info", "exclude");
+  const line = ".testingops/";
+  const current = existsSync(exclude) ? readFileSync(exclude, "utf8") : "";
+  if (current.split("\n").some((l) => l.trim() === line)) return;
+  mkdirSync(join(resolve(root, gitDir), "info"), { recursive: true });
+  appendFileSync(exclude, `${current && !current.endsWith("\n") ? "\n" : ""}${line}\n`);
+}
+
+export function readRuns(root) {
+  const f = stateFile(root);
+  if (!existsSync(f)) return [];
+  const parsed = JSON.parse(readFileSync(f, "utf8"));
+  return Array.isArray(parsed.runs) ? parsed.runs : [];
+}
+
+export function addRun(root, run) {
+  if (!run.executionId) throw new Error("executionId is required");
+  const runs = readRuns(root).filter((r) => r.executionId !== run.executionId);
+  runs.unshift({ ...run, recordedAt: new Date().toISOString() });
+  mkdirSync(join(root, ".testingops"), { recursive: true });
+  writeFileSync(stateFile(root), `${JSON.stringify({ version: 1, runs: runs.slice(0, 50) }, null, 2)}\n`);
+  ensureExcluded(root);
+  return runs[0];
+}
+
+// ───────────── depo ayarı (.testingops/config.json) ─────────────
+
+const CONFIG_KEYS = ["projectId", "projectName", "companyId", "defaultBranch", "environmentId", "buildCommand"];
+
+export function readConfig(root) {
+  const f = join(root, ".testingops", "config.json");
+  return existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : {};
+}
+
+export function setConfig(root, key, value) {
+  if (!CONFIG_KEYS.includes(key)) throw new Error(`unknown setting ${key}; one of ${CONFIG_KEYS.join(", ")}`);
+  const next = { ...readConfig(root), [key]: value };
+  mkdirSync(join(root, ".testingops"), { recursive: true });
+  writeFileSync(join(root, ".testingops", "config.json"), `${JSON.stringify(next, null, 2)}\n`);
+  ensureExcluded(root);
+  return next;
+}
+
+// ───────────── komut satırı ─────────────
+
+function parseArgs(argv) {
+  const out = { _: [] };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith("--")) {
+      const [k, v] = a.slice(2).split("=", 2);
+      if (v !== undefined) out[k] = v;
+      else if (argv[i + 1] && !argv[i + 1].startsWith("--")) out[k] = argv[++i];
+      else out[k] = true;
+    } else out._.push(a);
+  }
+  return out;
+}
+
+async function readStdin() {
+  const chunks = [];
+  for await (const c of process.stdin) chunks.push(c);
+  return Buffer.concat(chunks).toString("utf8").trim();
+}
+
+const USAGE = `testingops ${VERSION} — local helper for the TestingOps Claude Code plugin
+
+  testingops diff [--base <ref>]                 change of the working tree as JSON (for testCreateChangeSet)
+  testingops stamp [--base <ref>]                write .testingops/build-provenance.json before building (Gradle init script
+                                                 gradle/testingops-provenance.init.gradle puts it into the package)
+  testingops find-build [--dir <path>]           newest built package (.apk .aab .apks .ipa)
+  testingops upload-build --url <uploadUrl> --file <package> [--token-stdin]
+                                                 upload with a one-time ticket (token from TESTINGOPS_UPLOAD_TOKEN or stdin)
+  testingops request-key <changeSetId> [--build <buildId>] <caseId>…
+                                                 the run's requestKey (same selection and build, same key; for testExecuteTests)
+  testingops runs add <executionId> [--key <EXE-…>] [--change-set <id>] [--project <id>] [--note <text>]
+  testingops runs list | runs last               runs remembered in .testingops/runs.json
+  testingops config [get] | config set <key> <value>
+                                                 repo settings in .testingops/config.json (${CONFIG_KEYS.join(", ")})
+`;
+
+export async function main(argv = process.argv.slice(2)) {
+  const args = parseArgs(argv);
+  const [cmd, sub, arg] = args._;
+  const print = (v) => process.stdout.write(`${JSON.stringify(v, null, 2)}\n`);
+  switch (cmd) {
+    case "diff": {
+      const d = computeDiff(process.cwd(), { base: typeof args.base === "string" ? args.base : undefined });
+      for (const w of d.warnings) process.stderr.write(`warning: ${w}\n`);
+      print(d);
+      return 0;
+    }
+    case "find-build": {
+      const builds = findBuilds(typeof args.dir === "string" ? args.dir : process.cwd());
+      if (builds.length === 0) { print({ build: null, reason: "No .apk, .aab, .apks or .ipa found. Build the app first." }); return 1; }
+      const root = (() => { try { return repoRoot(); } catch { return process.cwd(); } })();
+      // [sahip 28.11] Damgadan sonra mı derlendi: skill'in "damgadan sonra" denetimi elle saat hesabı istemesin.
+      const stamp = (() => { try { return readStamp(root); } catch { return null; } })();
+      const b = builds[0];
+      print({
+        build: {
+          ...b, path: relative(root, b.path) || b.path, sha256: sha256File(b.path), modifiedAt: new Date(b.mtimeMs).toISOString(),
+          ...(stamp?.stampedAt ? { newerThanStamp: b.mtimeMs > Date.parse(stamp.stampedAt) } : {}),
+        },
+        others: builds.length - 1,
+      });
+      return 0;
+    }
+    case "stamp":
+      print(writeStamp(process.cwd(), { base: typeof args.base === "string" ? args.base : undefined }));
+      return 0;
+    case "upload-build": {
+      // [sahip 27.11, F1] Damga varsa ağaç ondan beri değişmemiş olmalı; değiştiyse paket hangi kodu taşıdığı belirsizdir.
+      const check = (() => { try { return checkStampCurrent(); } catch (err) { if (/not a git repository/i.test(String(err))) return null; throw err; } })();
+      if (check?.stamp && !check.same && !args["ignore-stamp"]) {
+        const p = check.pathsChanged;
+        const named = p && (p.added.length + p.removed.length) > 0
+          ? ` Paths added since the stamp: ${p.added.slice(0, 10).join(", ") || "none"}; no longer changed: ${p.removed.slice(0, 10).join(", ") || "none"}.`
+          : p ? " The same paths changed, but their content differs." : "";
+        print({ uploaded: false, reason: `The working tree changed since \`testingops stamp\` (${check.changed.join(", ")}).${named} The package may not contain the stamped code: run testingops stamp, build again, then upload. If a build tool wrote a file into the repository, add its folder to .gitignore or .git/info/exclude first.`, stamp: check.stamp, current: check.current, pathsChanged: p });
+        return 3;
+      }
+      const token = args["token-stdin"] ? await readStdin() : process.env.TESTINGOPS_UPLOAD_TOKEN;
+      print(await uploadBuild({ url: args.url, token, file: args.file }));
+      return 0;
+    }
+    case "request-key": {
+      const [, changeSetId, ...caseIds] = args._;
+      print({ requestKey: runRequestKey(changeSetId, caseIds, typeof args.build === "string" ? args.build : null) });
+      return 0;
+    }
+    case "runs": {
+      const root = repoRoot();
+      if (sub === "add") {
+        print(addRun(root, {
+          executionId: arg,
+          executionKey: typeof args.key === "string" ? args.key : null,
+          changeSetId: typeof args["change-set"] === "string" ? args["change-set"] : null,
+          projectId: typeof args.project === "string" ? args.project : null,
+          note: typeof args.note === "string" ? args.note : null,
+        }));
+        return 0;
+      }
+      const runs = readRuns(root);
+      if (sub === "last") { print(runs[0] ?? null); return runs[0] ? 0 : 1; }
+      print(runs);
+      return 0;
+    }
+    case "config": {
+      const root = repoRoot();
+      if (sub === "set") { print(setConfig(root, arg, args._[3] ?? "")); return 0; }
+      print(readConfig(root));
+      return 0;
+    }
+    case "--version": case "version":
+      process.stdout.write(`${VERSION}\n`);
+      return 0;
+    default:
+      process.stdout.write(USAGE);
+      return cmd ? 2 : 0;
+  }
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  main().then((code) => { process.exitCode = code; }, (err) => {
+    process.stderr.write(`testingops: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exitCode = 1;
+  });
+}
