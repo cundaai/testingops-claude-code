@@ -1,6 +1,6 @@
 {
   "name": "testingops",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "TestingOps in Claude Code: record a local change, find the tests it reaches, upload the build you made, run the selected tests, watch the device and read a report that names exactly what was tested.",
   "author": {
     "name": "Cunda"
@@ -14,5 +14,14 @@
     "mcp"
   ],
   "license": "MIT",
-  "repository": "https://github.com/cundaai/testingops-claude-code"
+  "repository": "https://github.com/cundaai/testingops-claude-code",
+  "userConfig": {
+    "testingops_url": {
+      "type": "string",
+      "title": "TestingOps address",
+      "description": "Address of your TestingOps server. Keep the default for testingops.ai; enter your own address for a self-hosted TestingOps (for example https://testingops.example.com).",
+      "default": "https://testingops.ai",
+      "required": false
+    }
+  }
 }

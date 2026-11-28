@@ -2,7 +2,7 @@
   "mcpServers": {
     "testingops": {
       "type": "http",
-      "url": "${TESTINGOPS_URL:-https://testingops.ai}/api/mcp/v1"
+      "url": "${user_config.testingops_url}/api/mcp/v1"
     }
   }
 }

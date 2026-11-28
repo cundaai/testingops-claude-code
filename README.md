@@ -14,10 +14,17 @@ claude plugin install testingops@cunda
 Then, in a Claude Code session inside the app repository: `/testingops:install`. It asks you to sign in through
 `/mcp` (OAuth, your own TestingOps account; no API key is copied anywhere) and binds the repository to a project.
 
-Self-hosted TestingOps: set `TESTINGOPS_URL` (for example `https://testingops.example.com`) in the shell that starts
-Claude Code (`TESTINGOPS_URL=https://testingops.example.com claude`). The `env` block of Claude Code's settings files does
-not reach the plugin's MCP address (checked with Claude Code 2.1.261), so the Claude desktop app always connects to
-`https://testingops.ai`.
+Self-hosted TestingOps: give the plugin your server's address once, as its `testingops_url` option (default
+`https://testingops.ai`):
+
+```bash
+claude plugin install testingops@cunda --config testingops_url=https://testingops.example.com
+```
+
+On an installed plugin: `/plugin` → Installed → testingops → Configure options, or (Claude Code 2.1.285 and later)
+`claude plugin configure testingops@cunda --values-stdin` with `{"testingops_url": "https://testingops.example.com"}`, then
+restart Claude Code. The value is stored in Claude Code's user settings (`pluginConfigs`), not in the shell environment, so it
+does not depend on how Claude Code is started. A `TESTINGOPS_URL` environment variable is no longer read.
 
 Each skill pre-approves only what it needs to read, record the change and analyse it, plus the one-time upload ticket.
 Claude Code still asks before anything that changes shared state: updating or creating a case, starting a run, filing a
@@ -33,7 +40,7 @@ reads do not prompt in other conversations:
 | --- | --- | --- |
 | Marketplace | `.claude-plugin/marketplace.json` | Lists the plugin |
 | Manifest | `testingops/.claude-plugin/plugin.json` | Name, version, description |
-| MCP server | `testingops/.mcp.json` | Remote TestingOps MCP (`/api/mcp/v1`, streamable HTTP, OAuth) |
+| MCP server | `testingops/.mcp.json` | Remote TestingOps MCP (`<testingops_url>/api/mcp/v1`, streamable HTTP, OAuth) |
 | Local helper | `testingops/bin/testingops` → `testingops/lib/testingops.mjs` | `diff`, `stamp`, `find-build`, `upload-build`, `request-key`, `runs`, `config`; on the Bash PATH while the plugin is enabled |
 | Build proof | `testingops/gradle/testingops-provenance.init.gradle` | Gradle init script (AGP 8+): puts the stamp into the package as `assets/testingops/build-provenance.json`; nothing in the app repository changes |
 | Skills | `testingops/skills/{install,impact,review,build,run,watch,report,defect}` | The flow, invoked as `/testingops:<name>` or picked by Claude |
