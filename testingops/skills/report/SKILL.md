@@ -9,7 +9,8 @@ allowed-tools: Bash(testingops *), mcp__plugin_testingops_testingops__testGetExe
 1. `testGetExecution` for the run (from the conversation, or `testingops runs last`).
 2. **What was tested** — one line from `tested`: commit (`headSha`/`commitSha`, short), uncommitted change yes/no
    and its diff hash (short), app version and sha256 (short) for each package, the device or browser (the `device` of
-   the results; `tested` has none), and the case versions (`caseVersion` on each result). If `tested.appBuilds` is
+   the results; `tested` has none), and the case versions (`caseVersion` on each result; when a result has `ranDraft`,
+   the case ran its branch draft: name it as "draft rev <revision> on <branch>, based on v<baseVersion>"). If `tested.appBuilds` is
    empty for a mobile run, or the build has no commit, say plainly that the tested code is not proven.
    `tested` names what the run was given, not what ran: when no case actually ran (every result is an error or
    setup error, or `errorCode: all_cases_not_run`), say "nothing was tested" and name the build only as the one that
