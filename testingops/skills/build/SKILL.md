@@ -20,9 +20,14 @@ The package must carry the code it was built from, so the run report can say exa
    **iOS:** the app target needs the Run Script phase from `${CLAUDE_PLUGIN_ROOT}/ios/testingops-provenance.sh` once (the
    file's header says where and with which input and output files; adding it changes the Xcode project, so ask the user
    first). Then build with `xcodebuild … TESTINGOPS_REQUIRE_STAMP=1` so a missing stamp stops the build. Without the phase
-   the package carries no stamp: say that the upload rests on the declaration.
+   the package carries no stamp: say that the upload rests on the declaration. For a simulator build, if a scheme build
+   answers "iOS <version> is not installed" (Xcode has not downloaded the iOS platform component), build the target
+   instead: `xcodebuild -project <App>.xcodeproj -target <App> -sdk iphonesimulator SYMROOT=build TESTINGOPS_REQUIRE_STAMP=1 build`
+   (it needs no simulator); never download the platform for the user.
 3. **Find the package.** `testingops find-build`. `build.newerThanStamp` must be `true` (the package was built after the
-   stamp); if it is `false`, the build did not produce a new package: stop.
+   stamp); if it is `false`, the build did not produce a new package: stop. A simulator build is an `.app` folder
+   (`kind: "app-bundle"`, `sha256: null`): pass that folder to `upload-build`, which zips it (TestingOps reads the zipped
+   `.app` as an iOS simulator package and the stamp inside it).
 4. **Ticket.** `mcp__plugin_testingops_testingops__testRequestBuildUpload` with `projectId`, `changeSetId` (when
    there is one), `commitSha` = `headSha`, `dirty` and `diffSha256` from the stamp.
 5. **Upload.** Pass the token on stdin, never as an argument or environment variable in the command:

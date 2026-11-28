@@ -10,7 +10,8 @@
 // Bağımlılık yok: Node 18+ ve git yeter.
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, appendFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync, appendFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -188,7 +189,27 @@ export function computeDiff(cwd = process.cwd(), opts = {}) {
 
 const BUILD_EXT = [".apk", ".aab", ".apks", ".ipa"];
 
-/** Derlenmiş en yeni paket. Android'de build/outputs altı, iOS'ta .ipa; node_modules ve .git taranmaz. */
+/** Bir klasörün içindeki en yeni dosya zamanı ve toplam boyut (klasörün kendi zamanı içerik değişince güncellenmez). */
+function bundleStats(dir) {
+  let newest = 0;
+  let bytes = 0;
+  const walk = (d) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else { const st = statSync(p); newest = Math.max(newest, st.mtimeMs); bytes += st.size; }
+    }
+  };
+  walk(dir);
+  return { mtimeMs: newest || statSync(dir).mtimeMs, bytes };
+}
+
+/**
+ * Derlenmiş en yeni paket. Android'de build/outputs altı, iOS'ta .ipa; node_modules ve .git taranmaz.
+ * [sahip 28.11] Simülatör derlemesi bir `.app` KLASÖRÜDÜR (Xcode `Debug-iphonesimulator/<Ad>.app`): o da bulunur (`kind: "app-bundle"`),
+ * içine inilmez (iç içe paketler sayılmaz) ve `upload-build` onu zip'leyerek yükler. Gerçek bir simülatör derlemesinde yardımcı onu
+ * bulamıyordu.
+ */
 export function findBuilds(dir = process.cwd(), { maxDepth = 8 } = {}) {
   const found = [];
   const walk = (d, depth) => {
@@ -198,12 +219,81 @@ export function findBuilds(dir = process.cwd(), { maxDepth = 8 } = {}) {
     for (const e of entries) {
       if (e.name === "node_modules" || e.name === ".git" || e.name === ".gradle") continue;
       const p = join(d, e.name);
-      if (e.isDirectory()) walk(p, depth + 1);
-      else if (BUILD_EXT.some((x) => e.name.endsWith(x))) found.push({ path: p, mtimeMs: statSync(p).mtimeMs, bytes: statSync(p).size });
+      if (e.isDirectory() && e.name.endsWith(".app")) found.push({ path: p, kind: "app-bundle", ...bundleStats(p) });
+      else if (e.isDirectory()) walk(p, depth + 1);
+      else if (BUILD_EXT.some((x) => e.name.endsWith(x))) found.push({ path: p, kind: "file", mtimeMs: statSync(p).mtimeMs, bytes: statSync(p).size });
     }
   };
   walk(resolve(dir), 0);
   return found.sort((a, b) => b.mtimeMs - a.mtimeMs);
+}
+
+// ───────────── simülatör .app'ini zip'leme (bağımlılıksız) ─────────────
+
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+/**
+ * [sahip 28.11] Klasörü (ör. `DemoPay.app`) üst adıyla birlikte sıkıştırmasız bir zip'e yazar: `DemoPay.app/…`. Unix izinleri korunur
+ * (çalıştırılabilir ikili, cihaza kurulunca çalışabilsin). Tarihler sabittir (aynı içerik aynı bayt). 4 GB üstü (zip64) desteklenmez.
+ */
+export function zipDirectory(dir, outFile) {
+  const root = resolve(dir);
+  const top = basename(root);
+  const files = [];
+  const walk = (d, rel) => {
+    files.push({ name: `${rel}/`, dir: true, mode: statSync(d).mode });
+    for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const p = join(d, e.name);
+      const st = statSync(p);  // bağlantı izlenir: paket içeriği yüklenir
+      if (st.isDirectory()) walk(p, `${rel}/${e.name}`);
+      else files.push({ name: `${rel}/${e.name}`, dir: false, mode: st.mode, path: p });
+    }
+  };
+  walk(root, top);
+  const chunks = [];
+  const central = [];
+  let offset = 0;
+  const DOS_TIME = 0, DOS_DATE = (1 << 5) | 1;  // 1980-01-01 00:00
+  for (const f of files) {
+    const data = f.dir ? Buffer.alloc(0) : readFileSync(f.path);
+    if (offset + data.length > 0xfffffff0) throw new Error("the app bundle is larger than 4 GB; zip it yourself and upload the zip");
+    const name = Buffer.from(f.name, "utf8");
+    const crc = f.dir ? 0 : crc32(data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(0x0800, 6); local.writeUInt16LE(0, 8);
+    local.writeUInt16LE(DOS_TIME, 10); local.writeUInt16LE(DOS_DATE, 12); local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(data.length, 18); local.writeUInt32LE(data.length, 22); local.writeUInt16LE(name.length, 26); local.writeUInt16LE(0, 28);
+    chunks.push(local, name, data);
+    const cen = Buffer.alloc(46);
+    cen.writeUInt32LE(0x02014b50, 0); cen.writeUInt16LE((3 << 8) | 20, 4); cen.writeUInt16LE(20, 6); cen.writeUInt16LE(0x0800, 8);
+    cen.writeUInt16LE(0, 10); cen.writeUInt16LE(DOS_TIME, 12); cen.writeUInt16LE(DOS_DATE, 14); cen.writeUInt32LE(crc, 16);
+    cen.writeUInt32LE(data.length, 20); cen.writeUInt32LE(data.length, 24); cen.writeUInt16LE(name.length, 28);
+    cen.writeUInt16LE(0, 30); cen.writeUInt16LE(0, 32); cen.writeUInt16LE(0, 34); cen.writeUInt16LE(0, 36);
+    cen.writeUInt32LE(((((f.dir ? 0o040000 : 0o100000) | (f.mode & 0o7777)) << 16) | (f.dir ? 0x10 : 0)) >>> 0, 38);
+    cen.writeUInt32LE(offset, 42);
+    central.push(cen, name);
+    offset += local.length + name.length + data.length;
+  }
+  const cenBuf = Buffer.concat(central);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(files.length, 8); end.writeUInt16LE(files.length, 10);
+  end.writeUInt32LE(cenBuf.length, 12); end.writeUInt32LE(offset, 16);
+  writeFileSync(outFile, Buffer.concat([...chunks, cenBuf, end]));
+  return { path: outFile, entries: files.length };
 }
 
 /**
@@ -228,6 +318,13 @@ export async function uploadBuild({ url, token, file, fetchImpl = globalThis.fet
   if (!url) throw new Error("--url is required (uploadUrl from testRequestBuildUpload)");
   if (!token || !token.startsWith("tobt_")) throw new Error("upload token missing: set TESTINGOPS_UPLOAD_TOKEN or pipe it on stdin with --token-stdin");
   if (!file || !existsSync(file)) throw new Error(`package file not found: ${file}`);
+  // [sahip 28.11] Simülatör .app klasörü zip'lenip yüklenir (TestingOps zip'lenmiş .app'i iOS paketi sayar ve damgasını okur).
+  if (statSync(file).isDirectory()) {
+    if (!file.replace(/\/+$/, "").endsWith(".app")) throw new Error(`${file} is a folder, not a package (only an .app bundle is zipped)`);
+    const zipped = join(mkdtempSync(join(tmpdir(), "testingops-app-")), `${basename(file.replace(/\/+$/, ""))}.zip`);
+    zipDirectory(file, zipped);
+    return { ...(await uploadBuild({ url, token, file: zipped, fetchImpl })), zippedFrom: file };
+  }
   const sha256 = sha256File(file);
   const form = new FormData();
   form.append("file", new Blob([readFileSync(file)]), basename(file));
@@ -434,7 +531,9 @@ export async function main(argv = process.argv.slice(2)) {
       const b = builds[0];
       print({
         build: {
-          ...b, path: relative(root, b.path) || b.path, sha256: sha256File(b.path), modifiedAt: new Date(b.mtimeMs).toISOString(),
+          ...b, path: relative(root, b.path) || b.path, modifiedAt: new Date(b.mtimeMs).toISOString(),
+          // .app klasörünün özeti yoktur: upload-build onu zip'ler, sunucu zip'in sha256'sını kaydeder.
+          sha256: b.kind === "app-bundle" ? null : sha256File(b.path),
           ...(stamp?.stampedAt ? { newerThanStamp: b.mtimeMs > Date.parse(stamp.stampedAt) } : {}),
         },
         others: builds.length - 1,
