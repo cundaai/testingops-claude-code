@@ -16,15 +16,19 @@ Read `.testingops/config.json` with `testingops config`. No `projectId` → run 
    `testingops diff` again before going on.
 2. **Record the change.** Call `mcp__plugin_testingops_testingops__testCreateChangeSet` with `projectId` and the
    fields of the diff (`changedPaths`, `baseSha`, `headSha`, `dirty`, `diffSha256`, `issueKeys`, `repository`,
-   `branch`, `source: "local"`, and `historyIncomplete` when the diff says true). Leave out `repository` when the diff
-   printed `null` (the repository has no remote). Sending the same change again returns the same record
-   (`created: false`) — that is expected.
+   `branch`, `source: "local"`, `client` as the diff printed it, and `historyIncomplete` when the diff says true). Leave
+   out `repository` when the diff printed `null` (the repository has no remote). Sending the same change again — or the
+   same commit arriving from a push or a pull request — returns the same record (`created: false`); that is expected.
 3. **Analyse.** Call `mcp__plugin_testingops_testingops__testAnalyseImpact` with only `changeSetId` (no paths).
 4. **Answer with three separate lists:**
    - **Tests to run** — `impactedTests`, each with its score and its `why` lines. Keep the evidence; do not
-     reduce it to a bare list of names. Group them: **direct** (a `why` line names a changed file or measured
-     coverage, score 0.6 or more) and **indirect** (reached only through a dependency or past co-changes). Propose the
-     direct ones as the default selection and the indirect ones as the wider option; the user picks.
+     reduce it to a bare list of names. Group them by each test's `relation`: **direct** (`relation: "direct"`: it
+     covers a changed file or code fact, or was learned from the changed module itself) and **indirect**
+     (`relation: "indirect"`: reached only through an importing module, a feature or past co-changes). Quote the
+     analysis's `recommendation`, which counts the two groups. Propose the direct ones as the default selection and
+     the indirect ones as the wider option; the user picks. Only when the report has no `relation` (an older
+     TestingOps) group them yourself: direct when a `why` line names a changed file or measured coverage, otherwise
+     indirect; say that this grouping is yours.
    - **Cases to update** — impacted cases whose steps or expected results the change makes wrong. The analysis
      lists every case that covers a changed file (`casesToReview`); that is a list to check, not a verdict. Read each
      case with `testGetCase` and the diff before saying it is wrong; say which step and why. A case the change does not

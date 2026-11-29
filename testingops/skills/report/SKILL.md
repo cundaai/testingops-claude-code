@@ -12,9 +12,9 @@ allowed-tools: Bash(testingops *), mcp__plugin_testingops_testingops__testGetExe
    the results; `tested` has none), and the case versions (`caseVersion` on each result; when a result has `ranDraft`,
    the case ran its branch draft: name it as "draft rev <revision> on <branch>, based on v<baseVersion>"). If `tested.appBuilds` is
    empty for a mobile run, or the build has no commit, say plainly that the tested code is not proven.
-   `tested` names what the run was given, not what ran: when no case actually ran (every result is an error or
-   setup error, or `errorCode: all_cases_not_run`), say "nothing was tested" and name the build only as the one that
-   was sent.
+   `tested` names what the run was given, not what ran: when no case actually ran (`tested.nothingRan` is set and
+   the builds are under `tested.appBuildsNotTested`, every result is an error or setup error, or
+   `errorCode: all_cases_not_run`), say "nothing was tested" and name the build only as the one that was sent.
 3. **Results** — passed / failed / other counts; for each failure: the case, the failing step, expected vs actual,
    and the screenshot from `testGetExecutionArtifacts` (show it or give its link).
 4. Separate a broken run from a broken product: a missing device, data, account or environment error is a blocked

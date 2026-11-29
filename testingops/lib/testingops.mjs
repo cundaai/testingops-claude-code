@@ -182,6 +182,8 @@ export function computeDiff(cwd = process.cwd(), opts = {}) {
     shallow,
     historyIncomplete,
     warnings,
+    // [sahip 28.11, DEC-0093] Bildiren araç: Code Changes ekranı aynı commit'i hangi araçların bildirdiğini gösterir.
+    client: { name: "claude-code", version: VERSION },
     // [sahip 28.11] Değişikliğe girmeyen derleme aracı çıktısı (görünsün diye; en çok 20). Kalıcı çözüm depoda yok saymaktır.
     ...(toolOutput.length > 0 ? { toolOutputIgnored: toolOutput.slice(0, 20), toolOutputIgnoredCount: toolOutput.length } : {}),
   };

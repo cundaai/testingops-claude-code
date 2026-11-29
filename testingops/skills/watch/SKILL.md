@@ -11,7 +11,8 @@ Which run: the id or key the user gave; otherwise `testingops runs last`. A key 
 
 1. Call `mcp__plugin_testingops_testingops__testGetExecution` and report status, `counts` and the case that is
    running. A queued run has a `waiting` field: quote its `summary`; waiting is normal, do not cancel and restart
-   (that moves the run to the back of the queue).
+   (that moves the run to the back of the queue). While the run is in flight, `counts` and `resultsTotal` cover
+   recorded results only; `inFlight` counts the live rows in `results` by status. Report both, never `counts` alone.
 2. While it runs, check again about every 15 seconds and report only what changed (a case finished, a step
    failed). Stop when the status is final: passed, failed, error, cancelled or timed_out.
 3. **"Show me the screen":** call `mcp__plugin_testingops_testingops__testGetRunFrame` with the execution id and
