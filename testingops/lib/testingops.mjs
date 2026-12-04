@@ -10,6 +10,7 @@
 // Bağımlılık yok: Node 18+ ve git yeter.
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
+import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, relative, resolve } from "node:path";
@@ -345,6 +346,41 @@ export async function uploadBuild({ url, token, file, fetchImpl = globalThis.fet
   return { sha256, bytes: statSync(file).size, ...body };
 }
 
+/**
+ * [sahip 04.12] Dosya Blob olarak: Node 19.8+ `openAsBlob` ile diskten okunur (belleğe alınmaz); eklenti Node 18.17'yi de
+ * desteklediği için orada dosya belleğe okunur. `openAsBlob` adla içe aktarılmaz: Node 18'de modül hiç yüklenmezdi.
+ */
+export async function fileBlob(file, fsModule = fs) {
+  if (typeof fsModule.openAsBlob === "function") return fsModule.openAsBlob(file);
+  return new Blob([fsModule.readFileSync(file)]);
+}
+
+/**
+ * [sahip 04.12] Talebe büyük ek (ekran kaydı, uzun günlük): requestAttachmentUpload'un verdiği tek kullanımlık biletle. Dosya
+ * belleğe alınmadan gider (openAsBlob); sunucunun kaydettiği sha256 yerel dosyayla karşılaştırılır.
+ */
+export async function uploadAttachment({ url, token, file, fetchImpl = globalThis.fetch }) {
+  if (!url) throw new Error("--url is required (uploadUrl from requestAttachmentUpload)");
+  if (!token || !token.startsWith("tort_")) throw new Error("attachment ticket token missing: set TESTINGOPS_UPLOAD_TOKEN or pipe it on stdin with --token-stdin");
+  if (!file || !existsSync(file)) throw new Error(`file not found: ${file}`);
+  if (statSync(file).isDirectory()) throw new Error(`${file} is a folder; zip it first and attach the zip`);
+  const sha256 = sha256File(file);
+  const form = new FormData();
+  form.append("file", await fileBlob(file), basename(file));
+  const res = await fetchImpl(url, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form });
+  const text = await res.text();
+  let body;
+  try { body = JSON.parse(text); } catch { body = { raw: text.slice(0, 500) }; }
+  if (!res.ok) {
+    const err = new Error(`upload failed (${res.status}): ${body?.error ?? text.slice(0, 200)}`);
+    err.status = res.status;
+    err.body = body;
+    throw err;
+  }
+  if (body?.sha256 && body.sha256 !== sha256) throw new Error(`server stored sha256 ${body.sha256} but the local file is ${sha256}`);
+  return { sha256, bytes: statSync(file).size, attachment: body };
+}
+
 // ───────────── build damgası (.testingops/build-provenance.json) ─────────────
 //
 // [sahip 27.11, F1] Derlemeden ÖNCE yazılır; Gradle başlatma betiği (gradle/testingops-provenance.init.gradle) onu pakete
@@ -505,6 +541,9 @@ const USAGE = `testingops ${VERSION} — local helper for the TestingOps Claude 
   testingops find-build [--dir <path>]           newest built package (.apk .aab .apks .ipa)
   testingops upload-build --url <uploadUrl> --file <package> [--token-stdin]
                                                  upload with a one-time ticket (token from TESTINGOPS_UPLOAD_TOKEN or stdin)
+  testingops upload-attachment --url <uploadUrl> --file <path> [--token-stdin]
+                                                 attach a large file to a request with a one-time ticket from
+                                                 requestAttachmentUpload (token from TESTINGOPS_UPLOAD_TOKEN or stdin)
   testingops request-key <changeSetId> [--build <buildId>] <caseId>…
                                                  the run's requestKey (same selection and build, same key; for testExecuteTests)
   testingops runs add <executionId> [--key <EXE-…>] [--change-set <id>] [--project <id>] [--note <text>]
@@ -558,6 +597,11 @@ export async function main(argv = process.argv.slice(2)) {
       }
       const token = args["token-stdin"] ? await readStdin() : process.env.TESTINGOPS_UPLOAD_TOKEN;
       print(await uploadBuild({ url: args.url, token, file: args.file }));
+      return 0;
+    }
+    case "upload-attachment": {
+      const token = args["token-stdin"] ? await readStdin() : process.env.TESTINGOPS_UPLOAD_TOKEN;
+      print(await uploadAttachment({ url: args.url, token, file: args.file }));
       return 0;
     }
     case "request-key": {

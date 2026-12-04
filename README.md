@@ -67,6 +67,9 @@ not part of the change or its hash; `testingops diff` lists them under `toolOutp
    verified; each result carries `caseVersion` and `caseVersionId` (the exact steps that ran).
 6. A failure becomes a defect with its evidence (`testReportDefect`) and, when asked, one tracker issue with the same
    evidence and attachments (`testSendDefectToTracker`; sending again comments on the same issue).
+7. For a customer: `createRequest` opens a request, `addRequestComment` comments on it, `addRequestAttachment` attaches a
+   small file (base64, up to 7 MB). A screen recording or a long log goes with a ticket: `requestAttachmentUpload`, then
+   `printf '%s' '<token>' | testingops upload-attachment --token-stdin --url <uploadUrl> --file <path>`.
 
 ## Development
 
