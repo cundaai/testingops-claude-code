@@ -1,0 +1,35 @@
+# Changelog
+
+Claude Code keeps an installed plugin on its version until `version` in `testingops/.claude-plugin/plugin.json` changes, so
+every change to the plugin ships under a new version with an entry here.
+
+## 0.6.0
+
+- `install`: when the project has no cases yet, offers to ask the project's test team for the first cases (a test request
+  from the repository), offers to create a project when none fits (customer admins only) and says when no Dev or Test
+  environment has an address.
+- `impact`: answers which tests reach one line or method (`testAnalyseImpact` with `location`), and walks through the
+  "Code change detected" reports: list, read, prepare proposals, apply only the chosen ones, or dismiss.
+- `impact` no longer pre-approves preparing, applying or dismissing a code change report: preparing uses the model on the
+  server, applying writes cases. Claude Code asks first; that prompt is the confirmation.
+- Listing details for plugin directories: icon, documentation, support, privacy and terms links, and the host the plugin
+  reaches by default (`testingops.ai`).
+
+## 0.5.0
+
+- `testingops upload-attachment` sends a large file (a screen recording, a long log) to a customer request with a one-time
+  ticket from `requestAttachmentUpload`. Runs on Node.js 18.17 and newer.
+
+## 0.4.1
+
+- The run summary reads `inFlight` and the builds that were not tested; `impact` groups tests by the server's `relation`
+  (direct, indirect); change sets name the reporting tool (`client`).
+
+## 0.4.0
+
+- A self-hosted TestingOps address is the plugin's `testingops_url` option (default `https://testingops.ai`).
+
+## 0.3.0
+
+- First published version: change sets, impact analysis, review with `baseVersion`, build with proof (Gradle init script and
+  iOS build phase), run, watch, report and defect skills; iOS simulator builds (`.app` folders) are found and uploaded.

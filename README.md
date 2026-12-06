@@ -34,6 +34,35 @@ reads do not prompt in other conversations:
 - `mcp__plugin_testingops_testingops__testGet*`
 - `Bash(testingops *)`
 
+## Update
+
+Claude Code does not update plugins from third-party marketplaces on its own unless you turn it on. To get a new version:
+
+```bash
+claude plugin marketplace update cunda
+claude plugin update testingops@cunda
+```
+
+then `/reload-plugins` (or restart Claude Code). To update automatically: `/plugin` → Marketplaces → cunda → enable
+auto-update. What changed in each version: [CHANGELOG.md](CHANGELOG.md).
+
+## Install for a whole team
+
+Commit this to the app repository's `.claude/settings.json`, so Claude Code offers the marketplace and the plugin to everyone
+who trusts the folder:
+
+```json
+{
+  "extraKnownMarketplaces": {
+    "cunda": { "source": { "source": "github", "repo": "cundaai/testingops-claude-code" } }
+  },
+  "enabledPlugins": { "testingops@cunda": true }
+}
+```
+
+Each developer still installs it once (`claude plugin install testingops@cunda --scope project`, or accepts the prompt) and
+signs in with their own TestingOps account through `/mcp`; nobody shares a key. `.testingops/` stays local to each checkout.
+
 ## What is in it
 
 | Part | Path | What it does |
@@ -73,7 +102,8 @@ not part of the change or its hash; `testingops diff` lists them under `toolOutp
 
 ## Development
 
-- Validate: `claude plugin validate .` and `claude plugin validate testingops`.
+- Validate: `claude plugin validate .` and `claude plugin validate testingops --strict`.
+- Changes per version: [CHANGELOG.md](CHANGELOG.md).
 - The local helper needs Node.js 18.17 or newer and git; it has no dependencies.
 - Not supported by claude.ai or Cowork plugins (the plugin ships a `bin/` directory).
 
