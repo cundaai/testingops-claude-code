@@ -3,6 +3,16 @@
 Claude Code keeps an installed plugin on its version until `version` in `testingops/.claude-plugin/plugin.json` changes, so
 every change to the plugin ships under a new version with an entry here.
 
+## 0.6.3
+
+Uses three additions on the TestingOps side (older servers keep the 0.6.2 behaviour):
+
+- `defect` lists the project's trackers (`testTrackerLinks`) before sending: no tracker means the defect stays in
+  TestingOps, more than one means it asks which; it says the new defect's status.
+- `report`, `watch` and `defect` show a screenshot or a log in the conversation (`testReadExecutionArtifact`) instead of
+  only giving its link.
+- `report` reads `installedBuild` on each mobile result, which the server now returns.
+
 ## 0.6.2
 
 From the first live run of the mobile chain (stamp, Gradle build, verified upload, device run, defect):

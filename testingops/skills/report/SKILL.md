@@ -1,7 +1,7 @@
 ---
 name: report
 description: Summarise a finished TestingOps run — what was tested, what passed, what failed and why — and file a defect for a real failure on request. Use when a run finishes, or the user asks for the result or report of a run.
-allowed-tools: Bash(testingops *), mcp__plugin_testingops_testingops__testGetExecution, mcp__plugin_testingops_testingops__testGetExecutionResults, mcp__plugin_testingops_testingops__testGetExecutionArtifacts
+allowed-tools: Bash(testingops *), mcp__plugin_testingops_testingops__testGetExecution, mcp__plugin_testingops_testingops__testGetExecutionResults, mcp__plugin_testingops_testingops__testGetExecutionArtifacts, mcp__plugin_testingops_testingops__testReadExecutionArtifact
 ---
 
 # Report a run
@@ -25,7 +25,8 @@ allowed-tools: Bash(testingops *), mcp__plugin_testingops_testingops__testGetExe
    verdict on this build. When the answer has no `installedBuild`, say that which installed copy ran is not reported,
    so the uploaded build is what was sent, not proven to be what ran.
 3. **Results** — passed / failed / other counts; for each failure: the case, the failing step, expected vs actual,
-   and the screenshot from `testGetExecutionArtifacts` (show it or give its link).
+   and the failed step's screenshot: find it in `testGetExecutionArtifacts` and show it with `testReadExecutionArtifact`
+   (run id and evidence id); when that tool is not offered, give the link.
 4. Separate a broken run from a broken product: a missing device, data, account or environment error is a blocked
    run, not a defect. Say which it is before suggesting anything.
 5. **Defect, only when the user asks** ("file a bug", "open a Jira issue"): follow the `defect` skill.
