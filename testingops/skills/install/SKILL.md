@@ -36,7 +36,8 @@ plugin's local helper; it holds no keys.
    in the user's language (the cases are written in the request's language). Send it only after the user agrees
    to the text. Follow it with `mcp__plugin_testingops_testingops__getIssue`. Cases from code need the repository
    linked to the project in TestingOps; say so. If the readiness lists no Dev or Test environment with an address,
-   say that a run needs one and where: TestingOps, Test data screen of the project.
+   say that a run needs one and where: TestingOps, Test data screen of the project. If exactly one non-production environment
+   has an address, save it as the default for runs: `testingops config set environmentId <id>`.
 5. **Report** in one line, in the user's language, for example:
    `Connected: project Payment Demo, repository demo-pay-android, default branch main, impact index 26.11 14:02.`
    Take the index time from the context answer when it has one; otherwise say the index time is unknown. Do not

@@ -3,6 +3,16 @@
 Claude Code keeps an installed plugin on its version until `version` in `testingops/.claude-plugin/plugin.json` changes, so
 every change to the plugin ships under a new version with an entry here.
 
+## 0.6.1
+
+From the first live end-to-end run of 0.6.0 in Claude Code:
+
+- `run` says where the environment comes from (the saved `environmentId`, else the project's environments, asking when
+  more than one fits) and saves the choice; `install` saves the only non-production environment as the default.
+- `run` and `report` say that a web or API run tests what is deployed at the environment's address, not the working
+  tree, and never call the local change tested.
+- `watch` explains a missing live frame on a run that replays recorded scripts and offers the screenshots instead.
+
 ## 0.6.0
 
 - `install`: when the project has no cases yet, offers to ask the project's test team for the first cases (a test request

@@ -15,6 +15,9 @@ allowed-tools: Bash(testingops *), mcp__plugin_testingops_testingops__testGetExe
    `tested` names what the run was given, not what ran: when no case actually ran (`tested.nothingRan` is set and
    the builds are under `tested.appBuildsNotTested`, every result is an error or setup error, or
    `errorCode: all_cases_not_run`), say "nothing was tested" and name the build only as the one that was sent.
+   For a web or API run (no `tested.appBuilds`), the commit and diff in `tested` name the change the run was recorded for,
+   not the code that ran: the cases ran against the environment's deployed address. Say that, and never say the local
+   change was tested unless the user said it is deployed there.
 3. **Results** — passed / failed / other counts; for each failure: the case, the failing step, expected vs actual,
    and the screenshot from `testGetExecutionArtifacts` (show it or give its link).
 4. Separate a broken run from a broken product: a missing device, data, account or environment error is a blocked
