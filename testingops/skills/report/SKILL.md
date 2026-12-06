@@ -18,6 +18,12 @@ allowed-tools: Bash(testingops *), mcp__plugin_testingops_testingops__testGetExe
    For a web or API run (no `tested.appBuilds`), the commit and diff in `tested` name the change the run was recorded for,
    not the code that ran: the cases ran against the environment's deployed address. Say that, and never say the local
    change was tested unless the user said it is deployed there.
+   For a mobile run, check each result's `installedBuild` when the answer carries it: `check: "verified"` means the
+   device confirmed the uploaded package; `different_build` means another package ran, so that result is not about
+   this build; `unconfirmed` means the device did not confirm which copy ran (an older copy with the same version code
+   may have stayed installed). Quote its reason, and never call a result with `different_build` or `unconfirmed` a
+   verdict on this build. When the answer has no `installedBuild`, say that which installed copy ran is not reported,
+   so the uploaded build is what was sent, not proven to be what ran.
 3. **Results** — passed / failed / other counts; for each failure: the case, the failing step, expected vs actual,
    and the screenshot from `testGetExecutionArtifacts` (show it or give its link).
 4. Separate a broken run from a broken product: a missing device, data, account or environment error is a blocked

@@ -1,7 +1,7 @@
 ---
 name: install
 description: Connect this repository to a TestingOps project. Use when the user installs the TestingOps plugin, asks to connect or set up TestingOps, or another testingops skill finds no project configured.
-allowed-tools: Bash(testingops *), mcp__plugin_testingops_testingops__testGetMyContext, mcp__plugin_testingops_testingops__listProjects, mcp__plugin_testingops_testingops__testRepoInfo, mcp__plugin_testingops_testingops__testProjectReadiness, mcp__plugin_testingops_testingops__getIssue
+allowed-tools: Bash(testingops *), mcp__plugin_testingops_testingops__testGetMyContext, mcp__plugin_testingops_testingops__listProjects, mcp__plugin_testingops_testingops__testProjectReadiness, mcp__plugin_testingops_testingops__getIssue
 ---
 
 # Connect this repository to TestingOps
@@ -41,8 +41,8 @@ plugin's local helper; it holds no keys.
 5. **Report** in one line, in the user's language, for example:
    `Connected: project Payment Demo, repository demo-pay-android, default branch main, impact index 26.11 14:02.`
    Take the index time from the context answer when it has one; otherwise say the index time is unknown. Do not
-   predict what impact analysis will know: `testRepoInfo` can answer "no repository linked" while the project still
-   has a code map loaded another way. The impact skill's `unmappedPaths` says which paths are unknown.
+   predict what impact analysis will know: a project can have a code map loaded without a linked repository, and a
+   customer sign-in is not offered the repository tools at all. The impact skill's `unmappedPaths` says which paths are unknown.
 
 Suggest, but do not add yourself, these permission rules for the user's settings so routine reads do not prompt:
 `mcp__plugin_testingops_testingops__testGet*` and `Bash(testingops *)`.

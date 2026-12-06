@@ -3,6 +3,17 @@
 Claude Code keeps an installed plugin on its version until `version` in `testingops/.claude-plugin/plugin.json` changes, so
 every change to the plugin ships under a new version with an entry here.
 
+## 0.6.2
+
+From the first live run of the mobile chain (stamp, Gradle build, verified upload, device run, defect):
+
+- `report` and `defect` read each result's `installedBuild`: when the device did not confirm the uploaded package
+  (`unconfirmed`, `different_build`, or not reported), they say the build was sent but not proven to be what ran.
+- `build` explains the `same_version_code` warning (the device may keep an older copy with the same version code),
+  recommends a new version code and asks before running with that build.
+- `defect` reads the screenshot and video links without a prompt (`testGetExecutionArtifacts`).
+- `install` no longer pre-approves `testRepoInfo`, which it does not call and which a customer sign-in is not offered.
+
 ## 0.6.1
 
 From the first live end-to-end run of 0.6.0 in Claude Code:

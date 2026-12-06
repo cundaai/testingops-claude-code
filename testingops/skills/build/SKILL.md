@@ -44,4 +44,9 @@ The package must carry the code it was built from, so the run report can say exa
    - `build_provenance_mismatch` (422): the package was built from other code than declared. It was not saved.
      Restamp and rebuild; never retry with other hashes.
    - `build_provenance_conflict` (409): these exact bytes were uploaded before from different code. Rebuild.
+   - `warnings` with `code: "same_version_code"`: the upload is kept, but the project already has another package with
+     the same version code (`siblings`). The device can keep that older copy instead of installing this one, and the run
+     then tests other code. Say so, quote the sibling file names, and recommend raising `versionCode` (for example from
+     the build command with a Gradle property, without committing it) and building again before running. Ask before
+     running with this build anyway.
    Keep `build.id` for the `run` skill.
