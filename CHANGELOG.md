@@ -3,6 +3,16 @@
 Claude Code keeps an installed plugin on its version until `version` in `testingops/.claude-plugin/plugin.json` changes, so
 every change to the plugin ships under a new version with an entry here.
 
+## 0.6.4
+
+- New `live` skill: run existing cases now on named or free devices (or in the browser for a web project) and watch them
+  live: the same live test session and tiles as the TestingOps chat, opened from a read-only link (`testStartLiveSession`,
+  `testWatchLiveSession`, `testGetLiveSession`, `testStopLiveSession`, `testLiveDebugCommand`). Claude Code asks before
+  starting, stopping or sending a debug command; only watching and reading are pre-approved.
+- `impact` takes a block of lines (`endLine`, `symbols`) and shows which lines and symbols each test reaches.
+- `testingops tunnel` keeps a local run's tunnel open (used by the IDE plugins' Local runs); `testingops config` keeps the
+  last Local run choice (`runTarget`, `localUrl`, `localPorts`, `localDataFrom`).
+
 ## 0.6.3
 
 Uses three additions on the TestingOps side (older servers keep the 0.6.2 behaviour):

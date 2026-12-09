@@ -1,6 +1,6 @@
 {
   "name": "testingops",
-  "version": "0.6.3",
+  "version": "0.6.4",
   "description": "TestingOps in Claude Code: record a local change, find the tests it reaches, upload the build you made, run the selected tests, watch the device and read a report that names exactly what was tested.",
   "author": {
     "name": "Cunda"

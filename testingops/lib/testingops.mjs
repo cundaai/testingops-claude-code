@@ -495,7 +495,8 @@ export function addRun(root, run) {
 
 // ───────────── depo ayarı (.testingops/config.json) ─────────────
 
-const CONFIG_KEYS = ["projectId", "projectName", "companyId", "defaultBranch", "environmentId", "buildCommand"];
+// [sahip 08.12, FEAT-0524] runTarget ("local" ya da ortam kimliği), localUrl, localPorts, localDataFrom: IDE'den Local koşumun son seçimi.
+const CONFIG_KEYS = ["projectId", "projectName", "companyId", "defaultBranch", "environmentId", "buildCommand", "runTarget", "localUrl", "localPorts", "localDataFrom"];
 
 export function readConfig(root) {
   const f = join(root, ".testingops", "config.json");
@@ -548,6 +549,9 @@ const USAGE = `testingops ${VERSION} — local helper for the TestingOps Claude 
                                                  the run's requestKey (same selection and build, same key; for testExecuteTests)
   testingops runs add <executionId> [--key <EXE-…>] [--change-set <id>] [--project <id>] [--note <text>]
   testingops runs list | runs last               runs remembered in .testingops/runs.json
+  testingops tunnel --url <localTunnel.url> --ports 8080[,8081] [--ticket-stdin]
+                                                 keep a local run's tunnel open until the run ends (ticket from stdin or
+                                                 TESTINGOPS_TUNNEL_TICKET); reaches only 127.0.0.1/::1 on those ports
   testingops config [get] | config set <key> <value>
                                                  repo settings in .testingops/config.json (${CONFIG_KEYS.join(", ")})
 `;
@@ -631,6 +635,20 @@ export async function main(argv = process.argv.slice(2)) {
       if (sub === "set") { print(setConfig(root, arg, args._[3] ?? "")); return 0; }
       print(readConfig(root));
       return 0;
+    }
+    case "tunnel": {
+      // [sahip 08.12, FEAT-0524] IDE'den Local koşumun tüneli. Her olay stdout'a bir JSON satırıdır (IDE durum çubuğunu ondan çizer).
+      // Bilet komut satırında değil: --ticket-stdin ya da TESTINGOPS_TUNNEL_TICKET. Süreç tünel kapanınca (koşum bitti) 0 ile çıkar.
+      const { TunnelClient } = await import("./tunnel.mjs");
+      const ticket = args["ticket-stdin"] ? await readStdin() : process.env.TESTINGOPS_TUNNEL_TICKET;
+      if (typeof args.url !== "string") throw new Error("--url is required: the localTunnel.url testExecuteTests returned");
+      const client = new TunnelClient({ url: args.url, ticket, ports: args.ports });
+      client.on("event", (e) => process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...e })}\n`));
+      const stop = () => client.stop("stopped");
+      process.once("SIGINT", stop);
+      process.once("SIGTERM", stop);
+      const { reason } = await client.start();
+      return reason === "tunnel_closed" || reason === "replaced" || reason === "stopped" ? 0 : 4;
     }
     case "--version": case "version":
       process.stdout.write(`${VERSION}\n`);

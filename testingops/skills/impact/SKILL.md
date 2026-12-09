@@ -44,7 +44,10 @@ Read `.testingops/config.json` with `testingops config`. No `projectId` → run 
 When the user asks which tests reach a specific line, method or function (not the whole change), skip steps 1–3 and call
 `testAnalyseImpact` with `projectId` and `location`: `path` (from the repository root), `line`, `symbol` (the enclosing
 method, `Class.method` or fully qualified) and, when you know it, `symbolRange` (`start`, `end`: the method's first and
-last line now) and `headSha` (`git rev-parse HEAD`). No change set is recorded. Answer from `location`:
+last line now) and `headSha` (`git rev-parse HEAD`). For a block of several lines add `endLine` (its last line, at most 500 lines
+from `line`) and `symbols`: every method or class the block crosses, each `{ symbol, start, end }` with its lines now. The answer is the
+union of the cases reaching any line of the block, and each reaching test's `reachedAt` names the lines and symbols it reaches; show
+them. No change set is recorded. Answer from `location`:
 - Each test's `reach` says how it reaches the line: `line` (a measured run executed it), `symbol` (covers the method),
   `caller` (covers code that calls it). Only these reach the line; `file` and `import` tests touch the file or its importers
   and are not shown to run it — list them separately, never as reaching it.
