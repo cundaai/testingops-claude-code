@@ -3,6 +3,65 @@
 Claude Code keeps an installed plugin on its version until `version` in `testingops/.claude-plugin/plugin.json` changes, so
 every change to the plugin ships under a new version with an entry here.
 
+## 0.7.4
+
+- `impact` checks a case for duplicates before drafting it (`testKnowledgeSearch`), searches the project's test knowledge in
+  free text (`testKnowledgeQuery`; an unfinished search is not reported as empty) and reads selection accuracy for team leads
+  (`testSelectionMetrics`). All three only read.
+- `impact`: a quarantined case's red does not block the commit check for customer accounts either (decision of 11.12); it is
+  named as quarantined.
+
+## 0.7.3
+
+- `impact` reads quarantine with `testGetQuarantine` (read-only, also for customer accounts) and falls back to
+  `testCheckQuarantine` on an older TestingOps. Needs the TestingOps release that offers `testGetQuarantine`.
+
+## 0.7.2
+
+- `impact` shows what the branch's issue is covered by: the issue keys of the branch and its commits, looked up in the
+  project's requirement-to-test matrix (`testGetTraceability`), with each requirement's status and its cases' last results.
+  Suggested links are named as suggestions, never run as coverage. Same step as the IntelliJ plugin 0.9.1.
+
+## 0.7.1
+
+Same steps as the IntelliJ plugin 0.9.0, with tools TestingOps already offers:
+
+- `watch` stops a run on request (`testCancelExecution`); Claude Code asks first.
+- `report` says whether each failure is new or was already red, against the earlier comparable run (`testCompareExecutions`).
+- `defect` verifies a fix: it re-runs the defect's case and, only if it passes and the user agrees, marks the defect fixed in
+  TestingOps (`testVerifyDefectFix`, `testTransitionDefect`). The tracker issue is not changed.
+- `impact` reads a selected case's quarantine (`testCheckQuarantine`, not pre-approved: it stores the decision on the case)
+  and reports a case the selection missed (`testReportMissedSelection`).
+- `run` finds a device the user names (`testListDevices`) and passes its target.
+
+## 0.7.0
+
+- New `fix` skill: closes the loop on a failed run. The new `failure-triage` subagent reads each failure (TestingOps'
+  own analysis, the failing step's screenshot, the case and the change) and classifies it: product defect, case out
+  of date with the change, flaky, environment or data, unclear. With the user's approval `fix` updates an out-of-date
+  case (branch draft on a feature branch), offers a defect for a real one, and runs only the fixed case again.
+- Debug while reading the screen: for an unclear failure `fix` starts a debug run that stops at the failing step, looks
+  at the device with `testGetRunFrame`, proposes the step's new wording and, after approval, changes it for that run
+  (`testLiveDebugCommand` `edits` and `goto`) and steps again. After the run, `testGetDebugEdits` shows the changes and
+  `testSaveDebugEdits` saves them to the case, only with approval. Needs a TestingOps that offers those tools.
+- `watch` tells you when the run ends: `testingops wait --link <live link>` runs in the background, reads the run's
+  read-only live link every 15 seconds and exits when the run ends; you can go on with other work meanwhile.
+
+## 0.6.5
+
+- Local runs: `run` can test a web or API project against the app running on this machine, without deploying. It checks
+  the address first (`testingops probe`: does it answer, which page title), takes test data and accounts from a
+  non-production environment, and keeps `testingops tunnel` open in the background for that run alone (its
+  ticket arrives sealed, below). It is the same local run as the IntelliJ plugin's (loopback only, only the ports you
+  share, closed when the run ends). A local run that loses the tunnel is reported as an environment problem, not a
+  product failure.
+- The tunnel ticket never passes through the conversation: `testingops tunnel-key` makes a one-time key pair, the run
+  asks TestingOps to seal the ticket to it (`local.ticketKey`), and `testingops tunnel --sealed-stdin --key-id` opens
+  the seal on this machine and deletes the key. Needs a TestingOps that seals tickets; an older one is refused.
+- `testingops request-key --local <address>` gives a local run a new key every time (its tunnel ticket is given once).
+- Every skill says what to do when a TestingOps tool is missing from the session: a server deploy after the session
+  connected is the usual cause, and a new Claude Code session offers the tool (`/mcp` reconnect does not).
+
 ## 0.6.4
 
 - New `live` skill: run existing cases now on named or free devices (or in the browser for a web project) and watch them

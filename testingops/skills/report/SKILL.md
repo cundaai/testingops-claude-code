@@ -1,7 +1,7 @@
 ---
 name: report
 description: Summarise a finished TestingOps run — what was tested, what passed, what failed and why — and file a defect for a real failure on request. Use when a run finishes, or the user asks for the result or report of a run.
-allowed-tools: Bash(testingops *), mcp__plugin_testingops_testingops__testGetExecution, mcp__plugin_testingops_testingops__testGetExecutionResults, mcp__plugin_testingops_testingops__testGetExecutionArtifacts, mcp__plugin_testingops_testingops__testReadExecutionArtifact
+allowed-tools: Bash(testingops *), mcp__plugin_testingops_testingops__testGetExecution, mcp__plugin_testingops_testingops__testGetExecutionResults, mcp__plugin_testingops_testingops__testGetExecutionArtifacts, mcp__plugin_testingops_testingops__testReadExecutionArtifact, mcp__plugin_testingops_testingops__testCompareExecutions
 ---
 
 # Report a run
@@ -27,6 +27,19 @@ allowed-tools: Bash(testingops *), mcp__plugin_testingops_testingops__testGetExe
 3. **Results** — passed / failed / other counts; for each failure: the case, the failing step, expected vs actual,
    and the failed step's screenshot: find it in `testGetExecutionArtifacts` and show it with `testReadExecutionArtifact`
    (run id and evidence id); when that tool is not offered, give the link.
-4. Separate a broken run from a broken product: a missing device, data, account or environment error is a blocked
-   run, not a defect. Say which it is before suggesting anything.
-5. **Defect, only when the user asks** ("file a bug", "open a Jira issue"): follow the `defect` skill.
+4. **Was it red before?** For a run with failures, `mcp__plugin_testingops_testingops__testCompareExecutions` with the
+   run as `headExecutionId` (leave the base out: TestingOps picks the run it repeats, the suite's previous run or the
+   previous run of the same cases, and says which in `baseChosenBy`). A case in `regressions` passed there and fails now;
+   one in `stillFailing` was already red. Say "likely this change" or "not caused by this change" only when that earlier
+   run had no `changeSetId` (it tested the base code): read it with `testGetExecution`; when it tested another change,
+   say only "also failed in <run>, which tested another change". `noBaseline` and `notRun` decide nothing. A 404
+   `no_comparable_run` means there is no earlier run to compare with: say so, do not compare with an unrelated run.
+5. Separate a broken run from a broken product: a missing device, data, account or environment error is a blocked
+   run, not a defect. Say which it is before suggesting anything. To find out why tests failed, fix out-of-date cases
+   and run them again, offer the `fix` skill.
+6. **Defect, only when the user asks** ("file a bug", "open a Jira issue"): follow the `defect` skill.
+
+**A tool this skill names is not in your tool list?** Most often TestingOps added it after this Claude Code session
+connected: Claude Code keeps the tool list it read at the start, and reconnecting with `/mcp` does not refresh it (a
+self-hosted TestingOps may also be older). Say so in one line: "a new Claude Code session will offer <tool>". Where
+this skill names a fallback for that tool, use it; otherwise stop there and do not work around it with another tool.

@@ -70,9 +70,19 @@ signs in with their own TestingOps account through `/mcp`; nobody shares a key. 
 | Marketplace | `.claude-plugin/marketplace.json` | Lists the plugin |
 | Manifest | `testingops/.claude-plugin/plugin.json` | Name, version, description |
 | MCP server | `testingops/.mcp.json` | Remote TestingOps MCP (`<testingops_url>/api/mcp/v1`, streamable HTTP, OAuth) |
-| Local helper | `testingops/bin/testingops` → `testingops/lib/testingops.mjs` | `diff`, `stamp`, `find-build`, `upload-build`, `request-key`, `runs`, `config`; on the Bash PATH while the plugin is enabled |
+| Local helper | `testingops/bin/testingops` → `testingops/lib/testingops.mjs` | `diff`, `stamp`, `find-build`, `upload-build`, `request-key`, `runs`, `config`, `probe`, `tunnel-key`, `tunnel`, `wait`; on the Bash PATH while the plugin is enabled |
 | Build proof | `testingops/gradle/testingops-provenance.init.gradle` | Gradle init script (AGP 8+): puts the stamp into the package as `assets/testingops/build-provenance.json`; nothing in the app repository changes |
-| Skills | `testingops/skills/{install,impact,review,build,run,watch,report,defect}` | The flow, invoked as `/testingops:<name>` or picked by Claude |
+| Skills | `testingops/skills/{install,impact,review,build,run,watch,live,report,defect,fix}` | The flow, invoked as `/testingops:<name>` or picked by Claude |
+| Subagent | `testingops/agents/failure-triage.md` | Reads a run's failures and classifies each (product defect, case out of date, flaky, environment, unclear); reads only |
+
+**What the helper sends over the network.** Three things, each started by a skill: the package you built, with the
+one-time upload ticket, to your TestingOps; a local run's tunnel, which RunningOps uses to reach only the loopback ports you
+shared, for that run alone, with a ticket sealed to a key that never leaves this machine; and reads of a run's read-only live
+link while `wait` follows it. Everything else goes through Claude Code's MCP connection under your own sign-in.
+
+**Pull requests and CI.** The plugin works on your machine. On a pull request, TestingOps' GitHub App writes the
+"TestingOps impact" check run (the tests the change reaches, and a button to run them), and after a deployment the CI
+quality gate (a suite's **Run on deploy** in TestingOps) runs the deploy selection and fails the pipeline when it fails.
 
 The local helper holds no key. Everything that talks to TestingOps goes through the MCP connection with the
 developer's own sign-in; the helper only does what MCP cannot: read git, find the built package, upload it with a

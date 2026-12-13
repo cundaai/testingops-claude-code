@@ -8,7 +8,7 @@
 //   runs          koşum kimliklerini `.testingops/runs.json`'da tutar (terminal kapanınca sonuç kaybolmasın)
 //
 // Bağımlılık yok: Node 18+ ve git yeter.
-import { createHash } from "node:crypto";
+import { createDecipheriv, createHash, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync, appendFileSync } from "node:fs";
@@ -304,12 +304,63 @@ export function zipDirectory(dir, outFile) {
  * Skill bunu metinden hesaplatıyordu; ayraç ve kodlama yazmadığı için iki oturum aynı seçime farklı anahtar üretebilirdi. Build kimliği
  * anahtara girer: ikinci denemede yeni APK'yla gelen istek eski build'in bitmiş koşumunu "o koşum" diye aldı.
  */
-export function runRequestKey(changeSetId, caseIds, buildId = null) {
+export function runRequestKey(changeSetId, caseIds, buildId = null, { local = null, now = Date.now() } = {}) {
   if (!changeSetId) throw new Error("request-key needs the change set id");
   const ids = [...new Set((caseIds ?? []).map((id) => String(id).trim()).filter(Boolean))].sort();
   if (ids.length === 0) throw new Error("request-key needs at least one case id");
   const material = buildId ? `${ids.join(",")}|build:${buildId}` : ids.join(",");
-  return `cs-${changeSetId}-${createHash("sha256").update(material, "utf8").digest("hex").slice(0, 12)}`;
+  const key = `cs-${changeSetId}-${createHash("sha256").update(material, "utf8").digest("hex").slice(0, 12)}`;
+  // [sahip 11.12, FEAT-0524] Local koşumun tünel bileti yalnız ilk cevapta bir kez verilir: aynı anahtarla dönen eski koşumun tüneli
+  // kapanmıştır, yeniden verilemez (IntelliJ de her Local koşuma yeni anahtar verir: `<anahtar>:local:<zaman>`).
+  return local ? `${key}:local:${now}` : key;
+}
+
+/** [sahip 11.12, FEAT-0524] Local koşumun adresi yalnız bu makinedir (sunucudaki kural: packages/shared/src/local-run.ts). */
+const LOCAL_URL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+export function localAddress(raw) {
+  let u;
+  try { u = new URL(String(raw ?? "").trim()); } catch { throw new Error(`not an address: ${raw}`); }
+  if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error(`${raw}: use http:// or https://`);
+  if (!LOCAL_URL_HOSTS.has(u.hostname)) throw new Error(`${raw}: a local run reaches only localhost, 127.0.0.1 or [::1] on this machine`);
+  const port = Number(u.port || (u.protocol === "https:" ? 443 : 80));
+  return { baseUrl: `${u.protocol}//${u.host}`, port };
+}
+
+/**
+ * [sahip 11.12, FEAT-0524 ölçüt 11'in Claude Code karşılığı] Koşumdan önce yerel adres yanıt veriyor mu, ne yanıt veriyor: yalnız
+ * loopback'e `GET /`, yönlendirme izlenmez, çerez gitmez, en çok ~2 sn. Ek portlar yalnız TCP ile yoklanır. Hiçbir şey başlatılmaz.
+ */
+export async function probeLocal({ url, ports = [], fetchImpl = globalThis.fetch, connectImpl = tcpAnswers, timeoutMs = 2000 }) {
+  const { baseUrl, port } = localAddress(url);
+  const out = { baseUrl, port, answers: false, status: null, title: null, looksLikeWebApp: false, ports: [] };
+  try {
+    const res = await fetchImpl(`${baseUrl}/`, { redirect: "manual", credentials: "omit", signal: AbortSignal.timeout(timeoutMs) });
+    out.answers = true;
+    out.status = res.status;
+    const type = String(res.headers?.get?.("content-type") ?? "");
+    const body = type.includes("html") ? (await res.text()).slice(0, 64 * 1024) : "";
+    const m = body.match(/<title[^>]*>([^<]{0,200})<\/title>/i);
+    out.title = m ? m[1].replace(/\s+/g, " ").trim() || null : null;
+    out.looksLikeWebApp = Boolean(out.title) || (res.status >= 300 && res.status < 400) || type.includes("json") || (res.status >= 200 && res.status < 300);
+  } catch (err) {
+    out.reason = err?.name === "TimeoutError" ? "timeout" : "nothing_answers";
+  }
+  for (const p of [...new Set((ports ?? []).map(Number).filter((n) => Number.isInteger(n) && n > 0 && n < 65536 && n !== port))]) {
+    out.ports.push({ port: p, answers: await connectImpl(p, timeoutMs) });
+  }
+  return out;
+}
+
+async function tcpAnswers(port, timeoutMs) {
+  const { connect } = await import("node:net");
+  return new Promise((done) => {
+    const sock = connect({ host: "127.0.0.1", port });
+    const end = (ok) => { sock.destroy(); done(ok); };
+    sock.setTimeout(timeoutMs, () => end(false));
+    sock.once("connect", () => end(true));
+    sock.once("error", () => end(false));
+  });
 }
 
 export function sha256File(path) {
@@ -512,6 +563,115 @@ export function setConfig(root, key, value) {
   return next;
 }
 
+// ───────────── [sahip 11.12, FEAT-0524 ölçüt 15] mühürlü tünel bileti ─────────────
+//
+// Claude Code'da testExecuteTests'in cevabını model okur; tünel bileti oradan düz geçmemeli. Yardımcı her Local koşum için bir X25519
+// anahtar çifti üretir: açık anahtar (`ticketKey`) Claude üzerinden sunucuya gider, gizli anahtar yalnız bu makinede
+// `.testingops/tunnel-keys/<keyId>.json` (0600, git dışı) durur ve mühür açılınca silinir. Yapı `age`in X25519 alıcısıyla aynıdır;
+// sabitler sunucudaki sealLocalTunnelTicket ile aynı (server/src/services/test-execution/local-tunnel.ts).
+export const SEALED_TICKET_ALG = "X25519-HKDF-SHA256-A256GCM";
+const SEALED_TICKET_INFO = "testingops local tunnel ticket v1";
+const KEY_ID_RE = /^[0-9a-f]{16}$/;
+
+function tunnelKeyPath(root, keyId) {
+  if (!KEY_ID_RE.test(String(keyId ?? ""))) throw new Error("--key-id must be the keyId testingops tunnel-key printed");
+  return join(root, ".testingops", "tunnel-keys", `${keyId}.json`);
+}
+
+/** Yeni anahtar çifti; gizli anahtar diske (0600), açık anahtar ve kimliği çıktıya. */
+export function createTunnelKey(root) {
+  const { publicKey, privateKey } = generateKeyPairSync("x25519");
+  const keyId = randomBytes(8).toString("hex");
+  const dir = join(root, ".testingops", "tunnel-keys");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  ensureExcluded(root);
+  writeFileSync(tunnelKeyPath(root, keyId), `${JSON.stringify(privateKey.export({ format: "jwk" }))}\n`, { mode: 0o600, flag: "wx" });
+  return { keyId, ticketKey: String(publicKey.export({ format: "jwk" }).x) };
+}
+
+/** Mührü açar. `aad` tünelin adresidir: başka tünelin mührü açılmaz. */
+export function openSealedTicket(sealed, privateJwk, tunnelUrl) {
+  if (!sealed || sealed.alg !== SEALED_TICKET_ALG) throw new Error(`sealed ticket: unknown alg ${sealed?.alg ?? "(none)"}`);
+  const privateKey = createPrivateKey({ key: privateJwk, format: "jwk" });
+  const epk = createPublicKey({ key: { kty: "OKP", crv: "X25519", x: sealed.epk }, format: "jwk" });
+  const shared = diffieHellman({ privateKey, publicKey: epk });
+  const salt = Buffer.concat([Buffer.from(sealed.epk, "base64url"), Buffer.from(privateJwk.x, "base64url")]);
+  const key = Buffer.from(hkdfSync("sha256", shared, salt, SEALED_TICKET_INFO, 32));
+  const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(sealed.iv, "base64url"));
+  decipher.setAAD(Buffer.from(String(tunnelUrl), "utf8"));
+  decipher.setAuthTag(Buffer.from(sealed.tag, "base64url"));
+  try {
+    return Buffer.concat([decipher.update(Buffer.from(sealed.ct, "base64url")), decipher.final()]).toString("utf8");
+  } catch {
+    throw new Error("sealed ticket: it does not open with this key for this tunnel (wrong key, wrong tunnel or altered)");
+  }
+}
+
+/** Diskteki gizli anahtarla mührü açar ve anahtarı siler (tek kullanımlık; açılamasa da silinir). */
+export function openSealedTicketWithKeyFile(root, keyId, sealed, tunnelUrl) {
+  const path = tunnelKeyPath(root, keyId);
+  if (!existsSync(path)) throw new Error(`no tunnel key ${keyId} on this machine: run testingops tunnel-key before starting the local run`);
+  try {
+    return openSealedTicket(sealed, JSON.parse(readFileSync(path, "utf8")), tunnelUrl);
+  } finally {
+    fs.rmSync(path, { force: true });
+  }
+}
+
+// ───────────── [sahip 11.12, FEAT-0519 ölçüt 42] koşum bitene kadar bekleme ─────────────
+//
+// Claude Code arka plandaki Bash komutu bitince oturuma haber verir. `wait`, koşumun 30 dakikalık salt okunur canlı izleme
+// bağlantısını (testCreateLiveLink; kişiye zaten gösterilen bağlantı, case içeriği ve kanıt taşımaz) 15 sn'de bir okur, durum
+// değişince bir JSON satırı yazar ve koşum bitince çıkar. Yeni bir belirteç türü yok; yalnız o bağlantının JSON ucu okunur.
+const RUN_ACTIVE = new Set(["pending", "queued", "provisioning", "running"]);
+
+/** Bağlantı `/live/<token>` biçiminde olmalı (https; yerel kurulumda http://localhost). JSON ucu `/api/live-links/<token>`. */
+export function liveLinkApi(raw) {
+  let u;
+  try { u = new URL(String(raw ?? "")); } catch { throw new Error(`not a live link: ${raw}`); }
+  const local = u.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname);
+  if (u.protocol !== "https:" && !local) throw new Error("the live link must be https (the url testCreateLiveLink returned)");
+  const m = u.pathname.match(/^\/live\/([A-Za-z0-9_-]{16,200})$/);
+  if (!m || u.search || u.hash || u.username || u.password) throw new Error("not a TestingOps live link: expected <server>/live/<token>, as testCreateLiveLink returned it");
+  return `${u.origin}/api/live-links/${m[1]}`;
+}
+
+/** Bir okuma: koşumun özeti ya da bağlantının süresi doldu. */
+export async function readLiveLink(api, fetchImpl = globalThis.fetch) {
+  const res = await fetchImpl(api, { headers: { accept: "application/json" }, redirect: "error", credentials: "omit", signal: AbortSignal.timeout(15000) });
+  if (res.status === 404 || res.status === 410) return { expired: true };
+  if (!res.ok) return { error: `HTTP ${res.status}` };
+  const j = await res.json();
+  const cases = Array.isArray(j.cases) ? j.cases : [];
+  return {
+    executionKey: j.executionKey ?? null, status: String(j.status ?? "unknown"), passed: j.passed ?? 0, failed: j.failed ?? 0,
+    progress: j.progress ?? null, live: Array.isArray(j.live) ? j.live : [],
+    cases: cases.map((c) => ({ identifier: c.identifier, status: c.status })),
+  };
+}
+
+/** Koşum bitene ya da bağlantının süresi dolana kadar okur; her değişiklikte `onEvent`. Dönüş: çıkış kodu (0 bitti, 3 süre doldu). */
+export async function waitForRun({ link, everyMs = 15000, fetchImpl = globalThis.fetch, onEvent = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), maxErrors = 8 }) {
+  const api = liveLinkApi(link);
+  let last = null;
+  let errors = 0;
+  for (;;) {
+    let snap;
+    try { snap = await readLiveLink(api, fetchImpl); } catch (err) { snap = { error: err instanceof Error ? err.message : String(err) }; }
+    if (snap.expired) { onEvent({ event: "link_expired", note: "the live link expired (30 minutes): create a new one with testCreateLiveLink and wait again" }); return 3; }
+    if (snap.error) {
+      errors += 1;
+      if (errors >= maxErrors) { onEvent({ event: "error", reason: snap.error }); return 4; }
+    } else {
+      errors = 0;
+      const key = JSON.stringify([snap.status, snap.passed, snap.failed, snap.live, snap.cases.map((c) => c.status)]);
+      if (key !== last) { onEvent({ event: RUN_ACTIVE.has(snap.status) ? "progress" : "finished", ...snap }); last = key; }
+      if (!RUN_ACTIVE.has(snap.status)) return 0;
+    }
+    await sleep(everyMs);
+  }
+}
+
 // ───────────── komut satırı ─────────────
 
 function parseArgs(argv) {
@@ -545,13 +705,21 @@ const USAGE = `testingops ${VERSION} — local helper for the TestingOps Claude 
   testingops upload-attachment --url <uploadUrl> --file <path> [--token-stdin]
                                                  attach a large file to a request with a one-time ticket from
                                                  requestAttachmentUpload (token from TESTINGOPS_UPLOAD_TOKEN or stdin)
-  testingops request-key <changeSetId> [--build <buildId>] <caseId>…
-                                                 the run's requestKey (same selection and build, same key; for testExecuteTests)
+  testingops request-key <changeSetId> [--build <buildId>] [--local <localUrl>] <caseId>…
+                                                 the run's requestKey (same selection and build, same key; for testExecuteTests;
+                                                 a local run gets a new key every time: its tunnel ticket is given once)
+  testingops probe --url http://localhost:3000 [--ports 8081,8082]
+                                                 does the local app answer (status, page title)? loopback only, nothing started
   testingops runs add <executionId> [--key <EXE-…>] [--change-set <id>] [--project <id>] [--note <text>]
   testingops runs list | runs last               runs remembered in .testingops/runs.json
-  testingops tunnel --url <localTunnel.url> --ports 8080[,8081] [--ticket-stdin]
+  testingops wait --link <live link url>         wait until the run ends (reads its read-only live link every 15 s; one JSON
+                                                 line per change; exit 0 when it ended, 3 when the 30-minute link expired)
+  testingops tunnel-key                          a one-time key pair for a local run: prints keyId and ticketKey (pass ticketKey
+                                                 as local.ticketKey; the private key stays in .testingops/tunnel-keys, 0600)
+  testingops tunnel --url <localTunnel.url> --ports 8080[,8081] [--ticket-stdin | --sealed-stdin --key-id <keyId>]
                                                  keep a local run's tunnel open until the run ends (ticket from stdin or
-                                                 TESTINGOPS_TUNNEL_TICKET); reaches only 127.0.0.1/::1 on those ports
+                                                 TESTINGOPS_TUNNEL_TICKET, or localTunnel.sealedTicket as JSON on stdin, opened
+                                                 with that key and the key deleted); reaches only 127.0.0.1/::1 on those ports
   testingops config [get] | config set <key> <value>
                                                  repo settings in .testingops/config.json (${CONFIG_KEYS.join(", ")})
 `;
@@ -610,7 +778,15 @@ export async function main(argv = process.argv.slice(2)) {
     }
     case "request-key": {
       const [, changeSetId, ...caseIds] = args._;
-      print({ requestKey: runRequestKey(changeSetId, caseIds, typeof args.build === "string" ? args.build : null) });
+      const local = typeof args.local === "string" ? localAddress(args.local).baseUrl : null;
+      print({ requestKey: runRequestKey(changeSetId, caseIds, typeof args.build === "string" ? args.build : null, { local }) });
+      return 0;
+    }
+    case "probe": {
+      const url = typeof args.url === "string" ? args.url : arg;
+      if (!url) throw new Error("probe needs the local address: testingops probe --url http://localhost:3000");
+      const ports = typeof args.ports === "string" ? args.ports.split(",").map((p) => Number(p.trim())) : [];
+      print(await probeLocal({ url, ports }));
       return 0;
     }
     case "runs": {
@@ -636,12 +812,27 @@ export async function main(argv = process.argv.slice(2)) {
       print(readConfig(root));
       return 0;
     }
+    case "wait": {
+      const link = typeof args.link === "string" ? args.link : arg;
+      if (!link) throw new Error("wait needs the run's live link: testingops wait --link <url from testCreateLiveLink>");
+      return waitForRun({ link, onEvent: (e) => process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...e })}\n`) });
+    }
+    case "tunnel-key": {
+      print(createTunnelKey(repoRoot()));
+      return 0;
+    }
     case "tunnel": {
       // [sahip 08.12, FEAT-0524] IDE'den Local koşumun tüneli. Her olay stdout'a bir JSON satırıdır (IDE durum çubuğunu ondan çizer).
       // Bilet komut satırında değil: --ticket-stdin ya da TESTINGOPS_TUNNEL_TICKET. Süreç tünel kapanınca (koşum bitti) 0 ile çıkar.
+      // [sahip 11.12, ölçüt 15] Claude Code: --sealed-stdin --key-id <id>; stdin'de mühürlü bilet (JSON), düz bilet hiç görünmez.
       const { TunnelClient } = await import("./tunnel.mjs");
-      const ticket = args["ticket-stdin"] ? await readStdin() : process.env.TESTINGOPS_TUNNEL_TICKET;
       if (typeof args.url !== "string") throw new Error("--url is required: the localTunnel.url testExecuteTests returned");
+      let ticket;
+      if (args["sealed-stdin"]) {
+        let sealed;
+        try { sealed = JSON.parse(await readStdin()); } catch { throw new Error("--sealed-stdin expects localTunnel.sealedTicket as JSON on stdin"); }
+        ticket = openSealedTicketWithKeyFile(repoRoot(), args["key-id"], sealed, args.url);
+      } else ticket = args["ticket-stdin"] ? await readStdin() : process.env.TESTINGOPS_TUNNEL_TICKET;
       const client = new TunnelClient({ url: args.url, ticket, ports: args.ports });
       client.on("event", (e) => process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...e })}\n`));
       const stop = () => client.stop("stopped");

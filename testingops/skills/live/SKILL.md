@@ -31,5 +31,13 @@ confirmation, never a reason to skip the plan below. Watching and reading the se
    `devices` only those on devices whose name contains the words.
 5. **Debug.** For an open debug run, `mcp__plugin_testingops_testingops__testLiveDebugCommand` sends `command` (step,
    continue, run_to_failure, pause, stop) and/or `breakpoints` (step numbers or the user's words). When it answers
-   `sent: false` with `problems`, quote the candidate steps and ask; nothing was sent.
+   `sent: false` with `problems`, quote the candidate steps and ask; nothing was sent. While the run is paused it can
+   also change a step for this run only (`edits`, `goto`; see the `fix` skill's debug steps), and after the run
+   `mcp__plugin_testingops_testingops__testGetDebugEdits` / `mcp__plugin_testingops_testingops__testSaveDebugEdits`
+   show and save those changes to the case, only with the user's approval.
 6. When the runs end, continue with the `report` skill for the results.
+
+**A tool this skill names is not in your tool list?** Most often TestingOps added it after this Claude Code session
+connected: Claude Code keeps the tool list it read at the start, and reconnecting with `/mcp` does not refresh it (a
+self-hosted TestingOps may also be older). Say so in one line: "a new Claude Code session will offer <tool>". Where
+this skill names a fallback for that tool, use it; otherwise stop there and do not work around it with another tool.

@@ -50,3 +50,8 @@ The package must carry the code it was built from, so the run report can say exa
      the build command with a Gradle property, without committing it) and building again before running. Ask before
      running with this build anyway.
    Keep `build.id` for the `run` skill.
+
+**A tool this skill names is not in your tool list?** Most often TestingOps added it after this Claude Code session
+connected: Claude Code keeps the tool list it read at the start, and reconnecting with `/mcp` does not refresh it (a
+self-hosted TestingOps may also be older). Say so in one line: "a new Claude Code session will offer <tool>". Where
+this skill names a fallback for that tool, use it; otherwise stop there and do not work around it with another tool.

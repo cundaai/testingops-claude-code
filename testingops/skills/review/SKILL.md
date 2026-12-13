@@ -37,3 +37,8 @@ the project. New cases are drafts that a person approves in TestingOps.
 Finish with what changed: case identifiers, old → new version (or "draft on <branch>"), and the cases the user declined.
 When the branch is merged, `mcp__plugin_testingops_testingops__testPublishBranchDrafts { branch }` merges its drafts; a
 `conflict` means the case changed on main in the same field: nothing was written and the project lead got a task.
+
+**A tool this skill names is not in your tool list?** Most often TestingOps added it after this Claude Code session
+connected: Claude Code keeps the tool list it read at the start, and reconnecting with `/mcp` does not refresh it (a
+self-hosted TestingOps may also be older). Say so in one line: "a new Claude Code session will offer <tool>". Where
+this skill names a fallback for that tool, use it; otherwise stop there and do not work around it with another tool.
