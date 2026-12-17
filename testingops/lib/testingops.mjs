@@ -688,6 +688,61 @@ function parseArgs(argv) {
   return out;
 }
 
+// ─── [sahip 16.12, köprü #218] Cihazda ölçülen kapsamın dosyaları → CoverOps ─────────────────────────────────────────────────
+//
+// Android koşumunun kapsam parçalarını (JaCoCo exec + CoverOps json) RunningOps toplar; TestingOps taze indirme adreslerini
+// `testGetRunCoverageFiles` ile verir. Parçaları satıra çevirmek o build'in sınıf dosyalarını ister: bu makinede, build'in kendisi
+// varken. `coverage-pull` cevabı stdin'den alır, dosyaları indirir, boyut ve sha256'yı doğrular ve CoverOps'un kendi komutunu
+// (`coverageops android-pull --from … --run-key … --service android`) çalıştırır. Eksik dosyası olan case sessiz geçmez: adı ve
+// nedeni yazılır, çıkış kodu 5 olur (dönüştürülebilenler yine dönüştürülür).
+
+const COVERAGE_NAME_RE = /^[\w.@-]{1,200}$/;
+const COVERAGE_MAX_BYTES = 64 * 1024 * 1024;
+
+/** testGetRunCoverageFiles cevabını doğrular: indirilecek dosyalar, eksik case'ler, runKey ve parça. Saf. */
+export function coverageManifest(raw) {
+  const m = typeof raw === "string" ? JSON.parse(raw) : raw;
+  if (!m || typeof m !== "object") throw new Error("coverage-pull expects the testGetRunCoverageFiles answer as JSON on stdin");
+  const missing = Array.isArray(m.missing) ? m.missing.map((x) => ({ caseId: String(x?.caseId ?? ""), reason: String(x?.reason ?? "") })) : [];
+  if (m.status === "not_measured" || m.status === "not_device") return { runKey: null, shard: null, files: [], missing, status: m.status, reason: String(m.reason ?? "") };
+  if (typeof m.runKey !== "string" || !m.runKey || typeof m.shard !== "string" || !m.shard) throw new Error("the answer has no runKey or shard");
+  const files = [];
+  const seen = new Set();
+  for (const c of Array.isArray(m.cases) ? m.cases : []) {
+    for (const f of Array.isArray(c?.files) ? c.files : []) {
+      if (typeof f?.name !== "string" || !COVERAGE_NAME_RE.test(f.name)) throw new Error(`a coverage file has an unsafe name: ${String(f?.name).slice(0, 80)}`);
+      if (typeof f.url !== "string" || !/^https:\/\//.test(f.url)) throw new Error(`${f.name}: the download address is not https`);
+      if (!/^[0-9a-f]{64}$/i.test(String(f.sha256)) || !Number.isFinite(f.size) || f.size < 0 || f.size > COVERAGE_MAX_BYTES) throw new Error(`${f.name}: size or sha256 is missing or out of range`);
+      if (seen.has(f.name)) throw new Error(`two cases name the same coverage file ${f.name}`);
+      seen.add(f.name);
+      files.push({ caseId: String(c.caseId ?? ""), name: f.name, size: f.size, sha256: String(f.sha256).toLowerCase(), url: f.url });
+    }
+  }
+  return { runKey: m.runKey, shard: m.shard, files, missing, status: String(m.status ?? "") };
+}
+
+/** Dosyaları `dir`'e indirir; boyutu ya da sha256'sı tutmayan dosya yazılmaz ve hata olur. */
+export async function downloadCoverageFiles(files, dir, { fetchImpl = globalThis.fetch } = {}) {
+  mkdirSync(dir, { recursive: true });
+  let bytes = 0;
+  for (const f of files) {
+    const res = await fetchImpl(f.url, { redirect: "follow" });
+    if (!res.ok) throw new Error(`${f.name}: download answered ${res.status} (addresses are valid for one hour; read testGetRunCoverageFiles again)`);
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length !== f.size) throw new Error(`${f.name}: expected ${f.size} bytes, got ${buf.length}`);
+    const sha = createHash("sha256").update(buf).digest("hex");
+    if (sha !== f.sha256) throw new Error(`${f.name}: sha256 does not match (expected ${f.sha256}, got ${sha})`);
+    writeFileSync(join(dir, f.name), buf);
+    bytes += buf.length;
+  }
+  return { files: files.length, bytes };
+}
+
+/** CoverOps'un dönüştürme ve yükleme komutu (argümanlar; kabuk yok). */
+export function coverageConvertArgs({ dir, module, runKey, shard }) {
+  return ["android-pull", "--from", dir, "--module", module, "--run-key", runKey, "--service", shard];
+}
+
 async function readStdin() {
   const chunks = [];
   for await (const c of process.stdin) chunks.push(c);
@@ -720,6 +775,10 @@ const USAGE = `testingops ${VERSION} — local helper for the TestingOps Claude 
                                                  keep a local run's tunnel open until the run ends (ticket from stdin or
                                                  TESTINGOPS_TUNNEL_TICKET, or localTunnel.sealedTicket as JSON on stdin, opened
                                                  with that key and the key deleted); reaches only 127.0.0.1/::1 on those ports
+  testingops coverage-pull [--module <app dir>] [--dir <folder>] [--no-convert] [--coverageops <path>]
+                                                 the testGetRunCoverageFiles answer on stdin: download a device run's coverage
+                                                 files, check size and sha256, then convert and upload them to CoverOps with
+                                                 \`coverageops android-pull\` under the run's runKey (exit 5: a case's files are missing)
   testingops config [get] | config set <key> <value>
                                                  repo settings in .testingops/config.json (${CONFIG_KEYS.join(", ")})
 `;
@@ -840,6 +899,34 @@ export async function main(argv = process.argv.slice(2)) {
       process.once("SIGTERM", stop);
       const { reason } = await client.start();
       return reason === "tunnel_closed" || reason === "replaced" || reason === "stopped" ? 0 : 4;
+    }
+    case "coverage-pull": {
+      const manifest = coverageManifest(await readStdin());
+      for (const m of manifest.missing) process.stderr.write(`missing: ${m.caseId}: ${m.reason}\n`);
+      if (manifest.runKey === null) {
+        print({ status: manifest.status, reason: manifest.reason, downloaded: 0 });
+        return 5;
+      }
+      const root = (() => { try { return repoRoot(); } catch { return process.cwd(); } })();
+      const dir = resolve(typeof args.dir === "string" ? args.dir : join(root, ".testingops", "coverage", manifest.runKey.replace(/[^\w.-]/g, "-")));
+      const got = manifest.files.length > 0 ? await downloadCoverageFiles(manifest.files, dir) : { files: 0, bytes: 0 };
+      const result = { runKey: manifest.runKey, shard: manifest.shard, dir, downloaded: got.files, bytes: got.bytes, missing: manifest.missing };
+      if (got.files === 0 || args["no-convert"]) {
+        print({ ...result, converted: false });
+        return manifest.missing.length > 0 ? 5 : 0;
+      }
+      const module = resolve(typeof args.module === "string" ? args.module : process.cwd());
+      const tool = typeof args.coverageops === "string" ? args.coverageops : "coverageops";
+      const convertArgs = coverageConvertArgs({ dir, module, runKey: manifest.runKey, shard: manifest.shard });
+      try {
+        execFileSync(tool, convertArgs, { stdio: ["ignore", "inherit", "inherit"] });
+      } catch (err) {
+        const notFound = err && typeof err === "object" && "code" in err && err.code === "ENOENT";
+        print({ ...result, converted: false, command: [tool, ...convertArgs], ...(notFound ? { reason: "the CoverOps CLI (coverageops) is not installed on this machine" } : {}) });
+        return notFound ? 4 : (typeof err?.status === "number" ? err.status : 1);
+      }
+      print({ ...result, converted: true, command: [tool, ...convertArgs] });
+      return manifest.missing.length > 0 ? 5 : 0;
     }
     case "--version": case "version":
       process.stdout.write(`${VERSION}\n`);

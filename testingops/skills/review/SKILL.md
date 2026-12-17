@@ -29,10 +29,15 @@ For **each case to update**, one at a time:
    user what changed, redo the proposal on the new version, and ask again. Never resend with the new number
    without reading the case; never overwrite a person's edit.
 
-For **each case to add**: draft it (title, steps with one action each, an expected result where a step checks
-something, the case's expected outcome) from what the diff introduces, show it, and only after approval call
+For **each case to add**: first ask TestingOps for the steps:
+`mcp__plugin_testingops_testingops__testDraftCaseFromCode` with the project, the file `path`, `line` and `endLine` of the
+added code (the changed code lines, or the method around them), the `symbol` if known, `code` = that code with its line
+numbers and a few lines around it (at most 20000 characters), `count` 1 and `lang` = the user's language (tr or en). It
+writes nothing; its `proposed` steps come from the project's knowledge, test data and house style. If it is not in your
+tool list or proposes nothing, draft the case yourself (title, steps with one action each, an expected result where a step
+checks something, the case's expected outcome) from what the diff introduces. Show it, and only after approval call
 `mcp__plugin_testingops_testingops__testCreateCase` with a stable `key` (for example `<ISSUE>-<short-name>`) and
-the project. New cases are drafts that a person approves in TestingOps.
+the project and the `codeRefs` the draft answer gave. New cases are drafts that a person approves in TestingOps.
 
 Finish with what changed: case identifiers, old → new version (or "draft on <branch>"), and the cases the user declined.
 When the branch is merged, `mcp__plugin_testingops_testingops__testPublishBranchDrafts { branch }` merges its drafts; a

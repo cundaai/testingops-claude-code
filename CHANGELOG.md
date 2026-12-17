@@ -3,6 +3,26 @@
 Claude Code keeps an installed plugin on its version until `version` in `testingops/.claude-plugin/plugin.json` changes, so
 every change to the plugin ships under a new version with an entry here.
 
+## 0.7.7
+
+- `review` asks TestingOps for the steps of a case to add: `testDraftCaseFromCode` drafts them from the added code with the
+  project's knowledge, test data and house style (it writes nothing); the case is still written only after the user approves.
+  Without the tool (an older TestingOps) the skill drafts the case itself as before.
+
+## 0.7.6
+
+- `report` says how much of the change a run executed: `testGetChangeCoverage` takes the changed files and the changed
+  code lines (`git diff -U0` against the base, blank, comment and import lines left out) and answers per file how many of
+  them the run's cases ran, which lines none ran, and the total. Needs the TestingOps release that offers
+  `testGetChangeCoverage`.
+
+## 0.7.5
+
+- `report` turns an Android run's coverage into CoverOps lines: `testGetRunCoverageFiles` reads the files RunningOps
+  collected on the device and names every case whose files are missing, with the reason; `testingops coverage-pull`
+  downloads them, checks size and sha256 and runs `coverageops android-pull` under the run's runKey on the machine that
+  built the app. Needs the TestingOps release that offers `testGetRunCoverageFiles` (bridge #218).
+
 ## 0.7.4
 
 - `impact` checks a case for duplicates before drafting it (`testKnowledgeSearch`), searches the project's test knowledge in
